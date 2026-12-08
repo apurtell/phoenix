@@ -53,7 +53,7 @@
     <module>phoenix-core-server</module>
     <module>phoenix-core</module>
     <module>phoenix-pherf</module>
-    <module>phoenix-tracing-webapp</module>
+    <module>phoenix-trace-server</module>
     <!-- shaded artifact and assembly modules are added in shade-and-assembly profile -->
   </modules>
 
@@ -384,7 +384,7 @@
       </dependency>
       <dependency>
         <groupId>org.apache.phoenix</groupId>
-        <artifactId>phoenix-tracing-webapp</artifactId>
+        <artifactId>phoenix-trace-server</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

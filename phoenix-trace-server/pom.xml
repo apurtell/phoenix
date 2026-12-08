@@ -24,9 +24,9 @@
     <version>5.4.0-SNAPSHOT</version>
   </parent>
 
-  <artifactId>phoenix-tracing-webapp</artifactId>
-  <name>Phoenix - Tracing Web Application</name>
-  <description>Tracing web application will visualize the phoenix traces</description>
+  <artifactId>phoenix-trace-server</artifactId>
+  <name>Phoenix - Trace Server</name>
+  <description>Trace server that receives, stores and shows Phoenix traces</description>
 
   <properties>
     <!-- tracing webapp only versions -->

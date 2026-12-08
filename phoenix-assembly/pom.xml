@@ -62,7 +62,7 @@
     </dependency>
     <dependency>
       <groupId>org.apache.phoenix</groupId>
-      <artifactId>phoenix-tracing-webapp</artifactId>
+      <artifactId>phoenix-trace-server</artifactId>
     </dependency>
     <dependency>
       <groupId>sqlline</groupId>
@@ -261,7 +261,7 @@
         </dependency>
         <dependency>
           <groupId>org.apache.phoenix</groupId>
-          <artifactId>phoenix-tracing-webapp</artifactId>
+          <artifactId>phoenix-trace-server</artifactId>
           <version>${project.version}</version>
         </dependency>
         <dependency>

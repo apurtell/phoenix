@@ -42,7 +42,7 @@
       <unpack>true</unpack>
       <outputDirectory>/</outputDirectory>
       <includes>
-        <include>org.apache.phoenix:phoenix-tracing-webapp</include>
+        <include>org.apache.phoenix:phoenix-trace-server</include>
         <include>org.apache.hbase:hbase-common</include>
         <include>org.apache.hadoop:hadoop-common</include>
         <include>javax.servlet:javax.servlet-api</include>
