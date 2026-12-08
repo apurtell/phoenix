@@ -19,7 +19,6 @@ package org.apache.phoenix.trace;
 
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
-import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.sdk.trace.data.LinkData;
@@ -27,14 +26,14 @@ import io.opentelemetry.sdk.trace.samplers.Sampler;
 import io.opentelemetry.sdk.trace.samplers.SamplingResult;
 import java.util.ArrayList;
 import java.util.List;
+import org.apache.phoenix.trace.sampler.PhoenixSampler;
 
 /**
- * A test sampler that acts like the planned {@code phoenix} sampler at a baseline ratio of 0.0.
+ * A test sampler that keeps the name and the attributes of every root span that it sees. Thus a
+ * test can examine the attributes that a root span has when it starts.
  * <p>
- * A span with a valid parent follows the decision of the parent. A root span is sampled only when
- * it asks for a trace and the trace id passes the requested ratio. The sampler also keeps the name
- * and the attributes of every root that it sees. A test can thus check what the sampler saw before
- * the span started.
+ * The real {@code phoenix} sampler at a baseline ratio of 0.0 makes all decisions. Thus tests get
+ * the same decisions as a client with the default sampler configuration.
  */
 public final class RecordingPhoenixSampler implements Sampler {
 
@@ -64,26 +63,17 @@ public final class RecordingPhoenixSampler implements Sampler {
   }
 
   private final List<RootRequest> roots = new ArrayList<>();
+  private final PhoenixSampler delegate = PhoenixSampler.create(0.0);
 
   @Override
   public SamplingResult shouldSample(Context parentContext, String traceId, String name,
     SpanKind spanKind, Attributes attributes, List<LinkData> parentLinks) {
-    SpanContext parent = Span.fromContext(parentContext).getSpanContext();
-    if (parent.isValid()) {
-      return parent.isSampled() ? SamplingResult.recordAndSample() : SamplingResult.drop();
+    if (!Span.fromContext(parentContext).getSpanContext().isValid()) {
+      synchronized (roots) {
+        roots.add(new RootRequest(name, spanKind, attributes));
+      }
     }
-    synchronized (roots) {
-      roots.add(new RootRequest(name, spanKind, attributes));
-    }
-    if (!Boolean.TRUE.equals(attributes.get(PhoenixTracing.TRACE_REQUESTED))) {
-      return SamplingResult.drop();
-    }
-    Double ratio = attributes.get(PhoenixTracing.TRACE_RATIO);
-    if (ratio == null) {
-      return SamplingResult.drop();
-    }
-    return Sampler.traceIdRatioBased(ratio).shouldSample(parentContext, traceId, name, spanKind,
-      attributes, parentLinks);
+    return delegate.shouldSample(parentContext, traceId, name, spanKind, attributes, parentLinks);
   }
 
   @Override
