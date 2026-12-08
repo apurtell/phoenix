@@ -104,6 +104,8 @@ public enum SQLExceptionCode {
     "Every column in subquery select lists must has alias when used for join."),
   ROW_KEY_OUT_OF_SCAN_RANGE(220, "23020", "Row key is out of scan start/stop key boundaries"),
   INVALID_TOTAL_SEGMENTS_VALUE(221, "23021", "TOTAL_SEGMENTS() value must be greater than 0"),
+  INVALID_TRACE_SAMPLING_RATIO(222, "22023",
+    "The sampling ratio of TRACE ON must be a numeric literal from 0.0 to 1.0."),
 
   CONCURRENT_TABLE_MUTATION(301, "23000", "Concurrent modification to table.", new Factory() {
     @Override

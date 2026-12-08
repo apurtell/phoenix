@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.phoenix.exception.FailoverSQLException;
 import org.apache.phoenix.exception.SQLExceptionCode;
 import org.apache.phoenix.jdbc.HighAvailabilityGroup.HAGroupInfo;
+import org.apache.phoenix.trace.ConnectionTraceState;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mock;
@@ -104,6 +105,19 @@ public class FailoverPhoenixConnectionTest {
     verify(connection1, times(1)).close(any(FailoverSQLException.class));
     // A new Phoenix connection is wrapped underneath
     assertEquals(connection2, failoverConnection.getWrappedConnection());
+  }
+
+  /**
+   * Test that an active TRACE ON session continues on the new connection after failover.
+   */
+  @Test
+  public void testFailoverKeepsTraceSession() throws SQLException {
+    ConnectionTraceState traceState = ConnectionTraceState.requested(1.0, 42L);
+    when(connection1.getTraceState()).thenReturn(traceState);
+    when(haGroup.connectActive(any(Properties.class), any(HAURLInfo.class)))
+      .thenReturn(connection2);
+    failoverConnection.failover(1000L);
+    verify(connection2, times(1)).setTraceState(traceState);
   }
 
   /**

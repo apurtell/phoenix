@@ -368,8 +368,9 @@ public abstract class BaseQueryPlan implements QueryPlan {
 
     // wrap the iterator so we start/end tracing as we expect
     if (PhoenixTracing.isRecording()) {
-      Span span = PhoenixTracing
-        .createSpan("phoenix.query.execute." + context.getCurrentTable().getTable().getName());
+      Span span = PhoenixTracing.createSpan(PhoenixTracing.QUERY_EXECUTE_SPAN);
+      span.setAttribute(PhoenixTracing.DB_COLLECTION_NAME,
+        context.getCurrentTable().getTable().getName().getString());
       return new TracingIterator(span, iterator);
     }
     return iterator;

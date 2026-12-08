@@ -69,6 +69,7 @@ import org.apache.phoenix.query.QueryServices;
 import org.apache.phoenix.query.QueryServicesOptions;
 import org.apache.phoenix.schema.PTable;
 import org.apache.phoenix.schema.PTable.IndexType;
+import org.apache.phoenix.trace.PhoenixTracing;
 import org.apache.phoenix.util.Closeables;
 import org.apache.phoenix.util.EnvironmentEdgeManager;
 import org.apache.phoenix.util.SQLCloseable;
@@ -293,7 +294,7 @@ public class ServerCacheClient {
           final byte[] key = getKeyInRegion(entry.getRegion().getStartKey());
           final Table htable = services.getTable(cacheUsingTable.getPhysicalName().getBytes());
           closeables.add(htable);
-          futures.add(executor.submit(new JobCallable<Boolean>() {
+          futures.add(executor.submit(PhoenixTracing.wrap(new JobCallable<Boolean>() {
 
             @Override
             public Boolean call() throws Exception {
@@ -315,7 +316,7 @@ public class ServerCacheClient {
             public TaskExecutionMetricsHolder getTaskExecutionMetric() {
               return NO_OP_INSTANCE;
             }
-          }));
+          })));
         } else {
           if (LOGGER.isDebugEnabled()) {
             LOGGER.debug(addCustomAnnotations("NOT adding cache entry to be sent for " + entry

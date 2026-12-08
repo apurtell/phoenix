@@ -879,8 +879,15 @@ alter_index_node returns [AlterIndexStatement ret]
 
 // Parse a trace statement.
 trace_node returns [TraceStatement ret]
-    :   TRACE ((flag = ON  ( WITH SAMPLING s = sampling_rate)?) | flag = OFF)
-       {ret = factory.trace(PhoenixTracing.isTraceOn(flag.getText()), s == null ? PhoenixTracing.isTraceOn(flag.getText()) ? 1.0 : 0.0 : (((BigDecimal)s.getValue())).doubleValue());}
+    :   TRACE ((flag = ON  ( WITH SAMPLING (m = MINUS)? s = sampling_rate)?) | flag = OFF)
+       {
+            try {
+                boolean on = PhoenixTracing.isTraceOn(flag.getText());
+                ret = factory.trace(on, s == null ? (on ? 1.0 : 0.0) : TraceStatement.toSamplingRatio(s.getValue(), m != null));
+            } catch (SQLException e) {
+                throw new RuntimeException(e);
+            }
+       }
     ;
 
 // Parse a create function statement.

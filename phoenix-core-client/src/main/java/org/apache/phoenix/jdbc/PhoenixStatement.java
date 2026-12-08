@@ -45,6 +45,10 @@ import static org.apache.phoenix.monitoring.MetricType.UPSERT_SQL_QUERY_TIME;
 import static org.apache.phoenix.monitoring.MetricType.UPSERT_SUCCESS_SQL_COUNTER;
 import static org.apache.phoenix.query.QueryServices.CONNECTION_EXPLAIN_PLAN_LOGGING_ENABLED;
 
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.common.AttributesBuilder;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import java.io.File;
 import java.io.IOException;
 import java.io.Reader;
@@ -367,15 +371,60 @@ public class PhoenixStatement implements PhoenixMonitoredStatement, SQLCloseable
 
   protected PhoenixResultSet executeQuery(final CompilableStatement stmt,
     final QueryLogger queryLogger) throws SQLException {
-    return executeQuery(stmt, true, queryLogger, false, this.validateLastDdlTimestamp);
+    return executeQuery(stmt, null, queryLogger);
+  }
+
+  /**
+   * Run a query.
+   * @param sql the SQL text of the statement, or {@code null} when it is not known. The root span
+   *            records it only when the connection enables it.
+   */
+  protected PhoenixResultSet executeQuery(final CompilableStatement stmt, final String sql,
+    final QueryLogger queryLogger) throws SQLException {
+    return executeQuery(stmt, sql, true, queryLogger, false, this.validateLastDdlTimestamp);
   }
 
   protected PhoenixResultSet executeQuery(final CompilableStatement stmt,
     final QueryLogger queryLogger, boolean noCommit) throws SQLException {
-    return executeQuery(stmt, true, queryLogger, noCommit, this.validateLastDdlTimestamp);
+    return executeQuery(stmt, null, true, queryLogger, noCommit, this.validateLastDdlTimestamp);
   }
 
-  private PhoenixResultSet executeQuery(final CompilableStatement stmt,
+  /**
+   * Run a query under its own root span. The span is current while the query compiles and starts.
+   * The result set then owns the span. The span is current while the result set fetches rows. The
+   * result set ends the span on close. A failure ends the span at once.
+   * <p>
+   * The TRACE statement only changes the state of the connection, so it gets no span. An autocommit
+   * outside a statement span starts a trace of its own. The TRACE statement thus skips the
+   * autocommit.
+   */
+  private PhoenixResultSet executeQuery(final CompilableStatement stmt, final String sql,
+    final boolean doRetryOnMetaNotFoundError, final QueryLogger queryLogger, final boolean noCommit,
+    boolean shouldValidateLastDdlTimestamp) throws SQLException {
+    if (stmt instanceof TraceStatement) {
+      return doExecuteQuery(stmt, doRetryOnMetaNotFoundError, queryLogger, true,
+        shouldValidateLastDdlTimestamp);
+    }
+    Span span = PhoenixTracing.startRootSpan(PhoenixTracing.STATEMENT_QUERY_SPAN,
+      () -> statementRootAttributes(sql));
+    PhoenixResultSet rs;
+    try (Scope ignored = span.makeCurrent()) {
+      rs = doExecuteQuery(stmt, doRetryOnMetaNotFoundError, queryLogger, noCommit,
+        shouldValidateLastDdlTimestamp);
+    } catch (Throwable t) {
+      PhoenixTracing.setError(span, t);
+      span.end();
+      throw t;
+    }
+    if (rs != null) {
+      rs.setTraceSpan(span);
+    } else {
+      span.end();
+    }
+    return rs;
+  }
+
+  private PhoenixResultSet doExecuteQuery(final CompilableStatement stmt,
     final boolean doRetryOnMetaNotFoundError, final QueryLogger queryLogger, final boolean noCommit,
     boolean shouldValidateLastDdlTimestamp) throws SQLException {
     GLOBAL_SELECT_SQL_COUNTER.increment();
@@ -503,7 +552,7 @@ public class PhoenixStatement implements PhoenixMonitoredStatement, SQLCloseable
               ) {
                 updateMetrics = false;
                 // TODO we can log retry count and error for debugging in LOG table
-                return executeQuery(stmt, false, queryLogger, noCommit,
+                return doExecuteQuery(stmt, false, queryLogger, noCommit,
                   shouldValidateLastDdlTimestamp);
               }
             }
@@ -521,7 +570,7 @@ public class PhoenixStatement implements PhoenixMonitoredStatement, SQLCloseable
             // this also updates the cache for all ancestors in case of a view
             new MetaDataClient(connection).updateCache(tenantId, schemaN, tableN, true);
             // skip last ddl timestamp validation in the retry
-            return executeQuery(stmt, doRetryOnMetaNotFoundError, queryLogger, noCommit, false);
+            return doExecuteQuery(stmt, doRetryOnMetaNotFoundError, queryLogger, noCommit, false);
           } catch (RuntimeException e) {
             // FIXME: Expression.evaluate does not throw SQLException
             // so this will unwrap throws from that.
@@ -610,22 +659,81 @@ public class PhoenixStatement implements PhoenixMonitoredStatement, SQLCloseable
 
   protected int executeMutation(final CompilableStatement stmt, final AuditQueryLogger queryLogger)
     throws SQLException {
-    return executeMutation(stmt, true, queryLogger,
-      isReturningRowStatement(stmt) ? ReturnResult.NEW_ROW_ON_SUCCESS : null).getFirst();
+    return executeMutation(stmt, null, queryLogger);
   }
 
-  Pair<Integer, ResultSet> executeMutation(final CompilableStatement stmt,
+  /**
+   * Run a mutation or a DDL statement.
+   * @param sql the SQL text of the statement, or {@code null} when it is not known. The root span
+   *            records it only when the connection enables it.
+   */
+  protected int executeMutation(final CompilableStatement stmt, final String sql,
+    final AuditQueryLogger queryLogger) throws SQLException {
+    return executeMutation(stmt, sql, true, queryLogger, defaultReturnResult(stmt), false)
+      .getFirst();
+  }
+
+  Pair<Integer, ResultSet> executeMutation(final CompilableStatement stmt, final String sql,
     final AuditQueryLogger queryLogger, final ReturnResult returnResult) throws SQLException {
-    return executeMutation(stmt, true, queryLogger, returnResult);
+    return executeMutation(stmt, sql, true, queryLogger, returnResult, false);
   }
 
-  private Pair<Integer, ResultSet> executeMutation(final CompilableStatement stmt,
+  private ReturnResult defaultReturnResult(CompilableStatement stmt) {
+    return isReturningRowStatement(stmt) ? ReturnResult.NEW_ROW_ON_SUCCESS : null;
+  }
+
+  /**
+   * Run a mutation for a JDBC method that flushes after the statement. With auto flush on, the
+   * flush sends the mutations to the server. It therefore runs inside the statement root span.
+   */
+  private Pair<Integer, ResultSet> executeMutationAndFlush(final CompilableStatement stmt,
+    final String sql, final ReturnResult returnResult) throws SQLException {
+    return executeMutation(stmt, sql, true, createAuditQueryLogger(stmt, sql), returnResult, true);
+  }
+
+  /**
+   * Run a mutation or a DDL statement under its own root span. The span is current for the whole
+   * execution, so an autocommit adds a child span. Retries inside Phoenix stay in the same span.
+   */
+  private Pair<Integer, ResultSet> executeMutation(final CompilableStatement stmt, final String sql,
     final boolean doRetryOnMetaNotFoundError, final AuditQueryLogger queryLogger,
-    final ReturnResult returnResult) throws SQLException {
+    final ReturnResult returnResult, final boolean flush) throws SQLException {
     if (connection.isReadOnly()) {
       throw new SQLExceptionInfo.Builder(SQLExceptionCode.READ_ONLY_CONNECTION).build()
         .buildException();
     }
+    Span span = PhoenixTracing.startRootSpan(PhoenixTracing.STATEMENT_EXECUTE_SPAN,
+      () -> statementRootAttributes(sql));
+    try (Scope ignored = span.makeCurrent()) {
+      Pair<Integer, ResultSet> result =
+        doExecuteMutation(stmt, doRetryOnMetaNotFoundError, queryLogger, returnResult);
+      if (flush) {
+        flushIfNecessary();
+      }
+      return result;
+    } catch (Throwable t) {
+      PhoenixTracing.setError(span, t);
+      throw t;
+    } finally {
+      span.end();
+    }
+  }
+
+  /**
+   * Build the initial attributes of a statement root span. The SQL text can hold sensitive literal
+   * values, so the span records it only when the connection enables it.
+   */
+  private Attributes statementRootAttributes(String sql) {
+    AttributesBuilder attributes = connection.newTraceRootAttributes();
+    if (sql != null && connection.isTraceStatementTextEnabled()) {
+      attributes.put(PhoenixTracing.DB_QUERY_TEXT, sql);
+    }
+    return attributes.build();
+  }
+
+  private Pair<Integer, ResultSet> doExecuteMutation(final CompilableStatement stmt,
+    final boolean doRetryOnMetaNotFoundError, final AuditQueryLogger queryLogger,
+    final ReturnResult returnResult) throws SQLException {
     GLOBAL_MUTATION_SQL_COUNTER.increment();
     try {
       return CallRunner
@@ -733,7 +841,7 @@ public class PhoenixStatement implements PhoenixMonitoredStatement, SQLCloseable
                   new MetaDataClient(connection).updateCache(connection.getTenantId(),
                     e.getSchemaName(), e.getTableName(), true).wasUpdated()
                 ) {
-                  return executeMutation(stmt, false, queryLogger, returnResult);
+                  return doExecuteMutation(stmt, false, queryLogger, returnResult);
                 }
               }
               throw e;
@@ -799,8 +907,7 @@ public class PhoenixStatement implements PhoenixMonitoredStatement, SQLCloseable
 
             }
           }
-        }, PhoenixContextExecutor.inContext(),
-          PhoenixTracing.withTracing("phoenix.statement.execute"));
+        }, PhoenixContextExecutor.inContext());
     } catch (Exception e) {
       if (queryLogger.isAuditLoggingEnabled()) {
         queryLogger.log(QueryLogInfo.TABLE_NAME_I, getTargetForAudit(stmt));
@@ -2626,6 +2733,21 @@ public class PhoenixStatement implements PhoenixMonitoredStatement, SQLCloseable
    */
   @Override
   public int[] executeBatch() throws SQLException {
+    // The batch is one unit of work with one root span. The statements, the flush and the
+    // autocommit of the batch run as its children.
+    Span span = PhoenixTracing.startRootSpan(PhoenixTracing.STATEMENT_EXECUTE_SPAN,
+      () -> statementRootAttributes(null));
+    try (Scope ignored = span.makeCurrent()) {
+      return doExecuteBatch();
+    } catch (Throwable t) {
+      PhoenixTracing.setError(span, t);
+      throw t;
+    } finally {
+      span.end();
+    }
+  }
+
+  private int[] doExecuteBatch() throws SQLException {
     int i = 0;
     int[] returnCodes = new int[batch.size()];
     Arrays.fill(returnCodes, -1);
@@ -2832,15 +2954,13 @@ public class PhoenixStatement implements PhoenixMonitoredStatement, SQLCloseable
     if (stmt.getOperation().isMutation()) {
       throw new ExecuteQueryNotApplicableException(sql);
     }
-    return executeQuery(stmt, createQueryLogger(stmt, sql));
+    return executeQuery(stmt, sql, createQueryLogger(stmt, sql));
   }
 
   @Override
   public int executeUpdate(String sql) throws SQLException {
     CompilableStatement stmt = preExecuteUpdate(sql);
-    int updateCount = executeMutation(stmt, createAuditQueryLogger(stmt, sql));
-    flushIfNecessary();
-    return updateCount;
+    return executeMutationAndFlush(stmt, sql, defaultReturnResult(stmt)).getFirst();
   }
 
   /**
@@ -2860,10 +2980,7 @@ public class PhoenixStatement implements PhoenixMonitoredStatement, SQLCloseable
         .buildException();
     }
     CompilableStatement stmt = preExecuteUpdate(sql);
-    Pair<Integer, ResultSet> result =
-      executeMutation(stmt, createAuditQueryLogger(stmt, sql), ReturnResult.NEW_ROW_ON_SUCCESS);
-    flushIfNecessary();
-    return result;
+    return executeMutationAndFlush(stmt, sql, ReturnResult.NEW_ROW_ON_SUCCESS);
   }
 
   /**
@@ -2883,10 +3000,7 @@ public class PhoenixStatement implements PhoenixMonitoredStatement, SQLCloseable
         .buildException();
     }
     CompilableStatement stmt = preExecuteUpdate(sql);
-    Pair<Integer, ResultSet> result =
-      executeMutation(stmt, createAuditQueryLogger(stmt, sql), ReturnResult.OLD_ROW_ALWAYS);
-    flushIfNecessary();
-    return result;
+    return executeMutationAndFlush(stmt, sql, ReturnResult.OLD_ROW_ALWAYS);
   }
 
   private CompilableStatement preExecuteUpdate(String sql) throws SQLException {
@@ -2915,12 +3029,11 @@ public class PhoenixStatement implements PhoenixMonitoredStatement, SQLCloseable
         throw new SQLExceptionInfo.Builder(SQLExceptionCode.EXECUTE_UPDATE_WITH_NON_EMPTY_BATCH)
           .build().buildException();
       }
-      executeMutation(stmt, createAuditQueryLogger(stmt, sql));
-      flushIfNecessary();
+      executeMutationAndFlush(stmt, sql, defaultReturnResult(stmt));
       return isReturningRowStatement(stmt);
     }
 
-    executeQuery(stmt, createQueryLogger(stmt, sql));
+    executeQuery(stmt, sql, createQueryLogger(stmt, sql));
     return true;
   }
 

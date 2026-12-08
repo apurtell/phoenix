@@ -17,15 +17,25 @@
  */
 package org.apache.phoenix.hbase.index.parallel;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
+import io.opentelemetry.api.trace.TraceFlags;
+import io.opentelemetry.api.trace.TraceState;
+import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.apache.hadoop.hbase.util.Pair;
 import org.junit.Test;
 
@@ -54,6 +64,52 @@ public class TestTaskRunner {
       } else {
         assertTrue(results.get(j));
       }
+    }
+  }
+
+  @Test
+  public void testTasksRunInTheContextOfTheSubmitter() throws Exception {
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    TaskRunner tr = new WaitForCompletionTaskRunner(pool);
+    SpanContext submitted = SpanContext.create("0af7651916cd43dd8448eb211c80319c",
+      "b7ad6b7169203331", TraceFlags.getSampled(), TraceState.getDefault());
+    try {
+      BlockingQueue<SpanContext> seen = new ArrayBlockingQueue<>(4);
+      try (Scope ignored = Span.wrap(submitted).makeCurrent()) {
+        TaskBatch<SpanContext> tasks = new TaskBatch<>(2);
+        tasks.add(new SpanContextTask(seen));
+        tasks.add(new SpanContextTask(seen));
+        for (SpanContext context : tr.submitUninterruptible(tasks).getFirst()) {
+          assertEquals(submitted, context);
+        }
+        TaskBatch<SpanContext> only = new TaskBatch<>(1);
+        only.add(new SpanContextTask(seen));
+        tr.submitOnly(only);
+      }
+      for (int i = 0; i < 3; i++) {
+        assertEquals(submitted, seen.poll(30, TimeUnit.SECONDS));
+      }
+      // The pool thread does not keep the context after the task.
+      Future<SpanContext> after = pool.submit(() -> Span.current().getSpanContext());
+      assertEquals(SpanContext.getInvalid(), after.get(30, TimeUnit.SECONDS));
+    } finally {
+      tr.stop("test done");
+    }
+  }
+
+  /** A task that reports the span context it runs in. */
+  private static class SpanContextTask extends Task<SpanContext> {
+    private final BlockingQueue<SpanContext> seen;
+
+    SpanContextTask(BlockingQueue<SpanContext> seen) {
+      this.seen = seen;
+    }
+
+    @Override
+    public SpanContext call() {
+      SpanContext context = Span.current().getSpanContext();
+      seen.add(context);
+      return context;
     }
   }
 

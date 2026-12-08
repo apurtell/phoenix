@@ -1495,6 +1495,23 @@ public class MutationState implements SQLCloseable {
     }
   }
 
+  /**
+   * Returns the logical Phoenix name of the target table of a batch, or the physical name when no
+   * table is known.
+   */
+  private static String getCollectionName(TableInfo tableInfo) {
+    PTable table = tableInfo.getPTable();
+    return table != null && table.getName() != null
+      ? table.getName().getString()
+      : tableInfo.getHTableName().getString();
+  }
+
+  private static Span newBatchWriteSpan(String name, String collectionName) {
+    Span span = PhoenixTracing.createSpan(name);
+    span.setAttribute(PhoenixTracing.DB_COLLECTION_NAME, collectionName);
+    return span;
+  }
+
   private void sendMutations(Iterator<Entry<TableInfo, List<Mutation>>> mutationsIterator,
     Span span, ImmutableBytesWritable indexMetaDataPtr, boolean isVerifiedPhase)
     throws SQLException {
@@ -1508,10 +1525,10 @@ public class MutationState implements SQLCloseable {
         getMutationBatchList(batchSize, batchSizeBytes, mutationList);
       int totalBatchCount = mutationBatchList.size();
 
-      // create a span per target table
-      // TODO maybe we can be smarter about the table name to string here?
-      Span child =
-        PhoenixTracing.createSpan("phoenix.mutation.batch.write." + Bytes.toString(htableName));
+      // Create a span per target table. The span name is the same for every table, and the
+      // logical table name goes in an attribute.
+      String collectionName = getCollectionName(tableInfo);
+      Span child = newBatchWriteSpan(PhoenixTracing.MUTATION_BATCH_WRITE_SPAN, collectionName);
       // One try block covers all work for this table, so the current span always ends. A retry
       // replaces the span, and this block then ends the replacement.
       try {
@@ -1585,10 +1602,11 @@ public class MutationState implements SQLCloseable {
                 final ImmutableBytesWritable finalindexMetaDataPtr = indexMetaDataPtr;
                 final PTable finalPTable = table;
                 final Object[] finalResultObjects = resultObjects;
+                final Span batchSpan = child;
                 PhoenixIndexFailurePolicyHelper.doBatchWithRetries(new MutateCommand() {
                   @Override
                   public void doMutation() throws IOException {
-                    try {
+                    try (Scope ignored = batchSpan.makeCurrent()) {
                       finalHTable.batch(mutationBatch, finalResultObjects);
                     } catch (InterruptedException e) {
                       Thread.currentThread().interrupt();
@@ -1624,7 +1642,11 @@ public class MutationState implements SQLCloseable {
                 }, iwe, connection, connection.getQueryServices().getProps());
                 shouldRetryIndexedMutation = false;
               } else {
-                hTable.batch(mutationBatch, resultObjects);
+                // The write span is current during the call, so the HBase client spans of the
+                // batch are its children.
+                try (Scope ignored = child.makeCurrent()) {
+                  hTable.batch(mutationBatch, resultObjects);
+                }
               }
 
               if (resultObjects != null) {
@@ -1691,7 +1713,7 @@ public class MutationState implements SQLCloseable {
                 // add a new child span as this one failed
                 child.addEvent(msg);
                 child.end();
-                child = PhoenixTracing.createSpan("phoenix.mutation.batch.retry");
+                child = newBatchWriteSpan(PhoenixTracing.MUTATION_BATCH_RETRY_SPAN, collectionName);
 
                 continue;
               } else if (

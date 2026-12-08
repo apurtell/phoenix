@@ -229,12 +229,13 @@
     <protoc.arch>${os.detected.classifier}</protoc.arch>
     <!-- Keeping the version in sync with hbase javax.el version -->
     <glassfish.el.version>3.0.1-b08</glassfish.el.version>
-    <!-- HBase supplies the OpenTelemetry API at runtime. Phoenix compiles against the oldest
-         version that a supported HBase release ships, so every call exists at runtime.
-         HBase moved from 1.15.0 to 1.49.0 in 2.5.12 and 2.6.3.
+    <!-- HBase supplies the OpenTelemetry API at runtime. Phoenix compiles and tests against
+         1.49.0, the version that current HBase releases declare.
+         HBase moved from 1.15.0 to 1.49.0 in 2.5.12 and 2.6.3. Region servers on HBase 2.5.0
+         to 2.5.11 still load API 1.15.0, so Phoenix code uses only API that exists in 1.15.0.
          Only the modules that compile against the API import this version. The root does not
          manage it, so the packaged artifacts keep the version that HBase declares. -->
-    <opentelemetry.version>1.15.0</opentelemetry.version>
+    <opentelemetry.version>1.49.0</opentelemetry.version>
     <shaded.package>org.apache.phoenix.shaded</shaded.package>
     <hbase.shaded.package>org.apache.hadoop.hbase.shaded</hbase.shaded.package>
   </properties>

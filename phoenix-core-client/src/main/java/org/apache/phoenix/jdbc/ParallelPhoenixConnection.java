@@ -46,6 +46,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -71,12 +72,15 @@ public class ParallelPhoenixConnection implements PhoenixMonitoredConnection {
     this.context = context;
     LOG.trace("First Url: {} Second Url: {}", context.getHaGroup().getRoleRecord().getUrl1(),
       context.getHaGroup().getRoleRecord().getUrl2());
+    // Both connections run the same TRACE statements. A shared seed gives each TRACE ON session
+    // the same id on both clusters.
+    long traceSessionSeed = ThreadLocalRandom.current().nextLong();
     futureConnection1 = context.chainOnConn1(
       () -> getConnection(context.getHaGroup(), context.getHaGroup().getRoleRecord().getUrl1(),
-        context.getProperties(), context.getHaurlInfo()));
+        context.getProperties(), context.getHaurlInfo(), traceSessionSeed));
     futureConnection2 = context.chainOnConn2(
       () -> getConnection(context.getHaGroup(), context.getHaGroup().getRoleRecord().getUrl2(),
-        context.getProperties(), context.getHaurlInfo()));
+        context.getProperties(), context.getHaurlInfo(), traceSessionSeed));
 
     // Ensure one connection is successful before returning
     ParallelPhoenixUtil.INSTANCE.runFutures(Arrays.asList(futureConnection1, futureConnection2),
@@ -96,9 +100,11 @@ public class ParallelPhoenixConnection implements PhoenixMonitoredConnection {
   }
 
   private static PhoenixConnection getConnection(HighAvailabilityGroup haGroup, String url,
-    Properties properties, HAURLInfo haurlInfo) {
+    Properties properties, HAURLInfo haurlInfo, long traceSessionSeed) {
     try {
-      return haGroup.connectToOneCluster(url, properties, haurlInfo);
+      PhoenixConnection connection = haGroup.connectToOneCluster(url, properties, haurlInfo);
+      connection.setTraceSessionSeed(traceSessionSeed);
+      return connection;
     } catch (SQLException exception) {
       if (LOG.isTraceEnabled()) {
         LOG.trace(

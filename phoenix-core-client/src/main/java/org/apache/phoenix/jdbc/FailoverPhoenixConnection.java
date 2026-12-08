@@ -39,6 +39,7 @@ import org.apache.phoenix.exception.FailoverSQLException;
 import org.apache.phoenix.exception.SQLExceptionCode;
 import org.apache.phoenix.exception.SQLExceptionInfo;
 import org.apache.phoenix.monitoring.MetricType;
+import org.apache.phoenix.trace.ConnectionTraceState;
 import org.apache.phoenix.util.EnvironmentEdgeManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -195,6 +196,11 @@ public class FailoverPhoenixConnection implements PhoenixMonitoredConnection {
     final PhoenixConnection oldConn = connection;
     connection = newConn;
     if (oldConn != null) {
+      // An active TRACE ON session continues on the new connection.
+      ConnectionTraceState traceState = oldConn.getTraceState();
+      if (traceState != null && traceState.hasSession()) {
+        newConn.setTraceState(traceState);
+      }
       // aggregate metrics
       previousMutationMetrics = oldConn.getMutationMetrics();
       previousReadMetrics = oldConn.getReadMetrics();

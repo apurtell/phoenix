@@ -310,6 +310,7 @@ import org.apache.phoenix.schema.types.PTinyint;
 import org.apache.phoenix.schema.types.PUnsignedTinyint;
 import org.apache.phoenix.schema.types.PVarbinary;
 import org.apache.phoenix.schema.types.PVarchar;
+import org.apache.phoenix.trace.PhoenixTracing;
 import org.apache.phoenix.transaction.PhoenixTransactionClient;
 import org.apache.phoenix.transaction.PhoenixTransactionContext;
 import org.apache.phoenix.transaction.PhoenixTransactionProvider;
@@ -7246,7 +7247,7 @@ public class ConnectionQueryServicesImpl extends DelegateQueryServices
       .setNameFormat("metadata-cache-invalidation-pool-%d");
     ExecutorService executor = Executors.newFixedThreadPool(poolSize, builder.build());
     for (ServerName serverName : serverNames) {
-      CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
+      CompletableFuture<Void> future = CompletableFuture.runAsync(PhoenixTracing.wrap(() -> {
         try {
           PhoenixStopWatch innerWatch = new PhoenixStopWatch().start();
           for (InvalidateServerMetadataCacheRequest invalidateCacheRequest : invalidateCacheRequests) {
@@ -7273,7 +7274,7 @@ public class ConnectionQueryServicesImpl extends DelegateQueryServices
           IOException ioe = ClientUtil.parseServiceException(se);
           throw new CompletionException(ioe);
         }
-      }, executor);
+      }), executor);
       futures.add(future);
       map.put(future, serverName);
     }
