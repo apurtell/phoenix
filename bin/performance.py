@@ -55,24 +55,27 @@ zookeeper = sys.argv[1]
 rowcount = sys.argv[2]
 table = "PERFORMANCE_" + sys.argv[2]
 
+phoenix_utils.setPath()
+
+java_cmd = phoenix_utils.java
+
+opts = os.getenv('PHOENIX_OPTS') or os.getenv('HBASE_OPTS') or ''
+# Only the PhoenixRuntime runs get the agent. The data generator does not use Phoenix.
+# The script gets the flags before it makes the temporary files, so a missing agent leaves no files.
+otel_opts = phoenix_utils.shell_quote(phoenix_utils.otel_agent_java_opts('performance', opts))
+
 # helper variable and functions
 ddl = tempfile.mkstemp(prefix='ddl_', suffix='.sql')[1]
 data = tempfile.mkstemp(prefix='data_', suffix='.csv')[1]
 qry = tempfile.mkstemp(prefix='query_', suffix='.sql')[1]
 statements = ""
 
-phoenix_utils.setPath()
-
-java_cmd = phoenix_utils.java
-
-opts = os.getenv('PHOENIX_OPTS') or os.getenv('HBASE_OPTS') or ''
-
-execute = ('%s %s ' + opts + ' -cp "%s%s%s%s%s%s%s%s%s%s%s"' +
+execute = ('%s %s %s ' + opts + ' -cp "%s%s%s%s%s%s%s%s%s%s%s"' +
            ' -Djava.util.logging.config.class=org.apache.hadoop.hbase.logging.JulToSlf4jInitializer ' +
            ('' if '-Dlog4j2.configurationFile' in opts else ' -Dlog4j2.configurationFile=file:'
            + os.path.join(phoenix_utils.current_dir, "log4j2.properties")) +
            ' org.apache.phoenix.util.PhoenixRuntime -t %s %s ') % \
-    (java_cmd, phoenix_utils.jvm_module_flags,
+    (java_cmd, phoenix_utils.jvm_module_flags, otel_opts,
      phoenix_utils.hbase_conf_dir, os.pathsep,
      phoenix_utils.slf4j_backend_jar, os.pathsep,
      phoenix_utils.logging_jar, os.pathsep,

@@ -160,7 +160,6 @@
     <findbugs-annotations.version>1.3.9-1</findbugs-annotations.version>
     <maven-owasp-plugin.version>12.1.0</maven-owasp-plugin.version>
     <os.maven.version>1.7.1</os.maven.version>
-    <jasmine-maven-plugin.version>2.2</jasmine-maven-plugin.version>
     <lifecycle-mapping.version>1.0.0</lifecycle-mapping.version>
     <maven-bundle-plugin.version>5.1.9</maven-bundle-plugin.version>
     <exec-maven-plugin.version>3.1.1</exec-maven-plugin.version>
@@ -237,6 +236,9 @@
          Only the modules that compile against the API import this version. The root does not
          manage it, so the packaged artifacts keep the version that HBase declares. -->
     <opentelemetry.version>1.49.0</opentelemetry.version>
+    <!-- The OpenTelemetry Java agent that the trace tarball ships in lib/trace. This version
+         matches the agent that the latest HBase 2.5 and 2.6 releases ship. -->
+    <opentelemetry-javaagent.version>2.30.0</opentelemetry-javaagent.version>
     <shaded.package>org.apache.phoenix.shaded</shaded.package>
     <hbase.shaded.package>org.apache.hadoop.hbase.shaded</hbase.shaded.package>
   </properties>
@@ -1214,6 +1216,14 @@
       </dependency>
 
       <!-- Other dependencies -->
+      <!-- The agent is only an input to the trace tarball. It is never on a compile or test
+           classpath. Thus the root can manage it, and it does not conflict with the API version
+           that HBase declares. -->
+      <dependency>
+        <groupId>io.opentelemetry.javaagent</groupId>
+        <artifactId>opentelemetry-javaagent</artifactId>
+        <version>${opentelemetry-javaagent.version}</version>
+      </dependency>
       <dependency>
         <groupId>org.apache.zookeeper</groupId>
         <artifactId>zookeeper</artifactId>
@@ -1503,11 +1513,6 @@
           <groupId>org.antlr</groupId>
           <artifactId>antlr3-maven-plugin</artifactId>
           <version>${maven-antlr-eclipse-plugin.version}</version>
-        </plugin>
-        <plugin>
-          <groupId>com.github.searls</groupId>
-          <artifactId>jasmine-maven-plugin</artifactId>
-          <version>${jasmine-maven-plugin.version}</version>
         </plugin>
         <plugin>
           <groupId>com.github.spotbugs</groupId>

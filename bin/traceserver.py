@@ -22,7 +22,7 @@
 #
 # Script to handle launching the trace server process.
 #
-# usage: traceserver.py [start|stop]
+# usage: traceserver.py [start|stop|serve|init|token] [ARGS...]
 #
 
 from __future__ import print_function
@@ -31,6 +31,7 @@ import datetime
 import getpass
 import os
 import os.path
+import shlex
 import signal
 import subprocess
 import sys
@@ -45,102 +46,141 @@ except ImportError:
 
 import phoenix_utils
 
+MAIN_CLASS = 'org.apache.phoenix.traceserver.TraceServerMain'
+
+USAGE = """usage: traceserver.py COMMAND [ARGS...]
+
+Commands:
+  start [ARGS...]     Run the trace server in the background. A PID file
+                      prevents a second instance.
+  stop                Stop the trace server that "start" started.
+  serve [ARGS...]     Run the trace server in the foreground. This is the
+                      command when no command is given.
+  init [--jdbc-url URL] [--retention-days N]
+                      Create the missing trace tables and indexes, and set
+                      the TTL of existing tables to the retention period.
+  token create NAME [--file PATH]
+                      Make a new ingest token. The token shows only once.
+  token list [--file PATH]
+                      Show the token names.
+  token revoke NAME [--file PATH]
+                      Remove a token.
+  help                Show this text.
+
+The init and token commands run in the foreground. The script gives their
+arguments to the trace server unchanged, and exits with their exit code.
+This build does not have the trace server daemon yet. Thus serve, and the
+process that start runs, stop with an error.
+
+Environment:
+  JAVA_HOME                 Java installation to use.
+  HBASE_CONF_DIR            HBase configuration directory. The default is
+                            $HBASE_HOME/conf, then /etc/hbase/conf.
+  SKIP_HBASE_ENV            When set, do not read hbase-env.sh from the
+                            HBase configuration directory.
+  PHOENIX_TRACESERVER_OPTS  More JVM options for the trace server.
+  HBASE_LOG_DIR             Directory for the log and .out files of "start".
+                            The default is %(default_dir)s.
+  HBASE_PID_DIR             Directory for the PID file of "start". The
+                            default is %(default_dir)s.
+
+The trace server never runs the OpenTelemetry Java agent or SDK, even when
+JAVA_TOOL_OPTIONS attaches the agent. This prevents the trace server from
+tracing its own writes.
+"""
+
+FOREGROUND_COMMANDS = ['serve', 'init', 'token']
+
+default_dir = os.path.join(tempfile.gettempdir(), 'phoenix')
+
+def usage(out):
+    out.write(USAGE % {'default_dir': default_dir})
+
+argv = [tryDecode(v) for v in sys.argv[1:]]
+if not argv:
+    # With no command, the trace server runs in the foreground.
+    command = 'serve'
+    command_args = []
+else:
+    command = argv[0]
+    command_args = argv[1:]
+
+if command in ['help', '-h', '--help']:
+    usage(sys.stdout)
+    sys.exit(0)
+if command not in ['start', 'stop'] + FOREGROUND_COMMANDS:
+    sys.stderr.write("Unknown command: %s%s" % (command, os.linesep))
+    usage(sys.stderr)
+    sys.exit(2)
+
+# setPath reads hbase-env.sh into the environment, so the settings below see its values.
 phoenix_utils.setPath()
 
-command = None
-args = sys.argv
-
-if len(args) > 1:
-    if tryDecode(args[1]) == 'start':
-        command = 'start'
-    elif tryDecode(args[1]) == 'stop':
-        command = 'stop'
-if command:
-    args = args[2:]
-
-if os.name == 'nt':
-    args = subprocess.list2cmdline(args[1:])
-else:
-    import pipes    # pipes module isn't available on Windows
-    args = " ".join([pipes.quote(tryDecode(v)) for v in args[1:]])
-
-# HBase configuration folder path (where hbase-site.xml reside) for
-# HBase/Phoenix client side property override
-hbase_config_path = phoenix_utils.hbase_conf_dir
-
-# default paths ## TODO: add windows support
-java_home = os.getenv('JAVA_HOME')
-hbase_pid_dir = os.path.join(tempfile.gettempdir(), 'phoenix')
-phoenix_log_dir = os.path.join(tempfile.gettempdir(), 'phoenix')
+pid_dir = os.getenv('HBASE_PID_DIR') or default_dir
+log_dir = os.getenv('HBASE_LOG_DIR') or default_dir
 phoenix_file_basename = 'phoenix-%s-traceserver' % getpass.getuser()
 phoenix_log_file = '%s.log' % phoenix_file_basename
 phoenix_out_file = '%s.out' % phoenix_file_basename
 phoenix_pid_file = '%s.pid' % phoenix_file_basename
 opts = os.getenv('PHOENIX_TRACESERVER_OPTS', '')
 
-# load hbase-env.??? to extract JAVA_HOME, HBASE_PID_DIR, HBASE_LOG_DIR
-hbase_env_path = None
-hbase_env_cmd  = None
-if os.name == 'posix':
-    hbase_env_path = os.path.join(hbase_config_path, 'hbase-env.sh')
-    hbase_env_cmd = ['bash', '-c', 'source %s && env' % hbase_env_path]
-elif os.name == 'nt':
-    hbase_env_path = os.path.join(hbase_config_path, 'hbase-env.cmd')
-    hbase_env_cmd = ['cmd.exe', '/c', 'call %s & set' % hbase_env_path]
-if not hbase_env_path or not hbase_env_cmd:
-    sys.stderr.write("hbase-env file unknown on platform {}{}".format(os.name, os.linesep))
-    sys.exit(-1)
+log_file_path = os.path.join(log_dir, phoenix_log_file)
+out_file_path = os.path.join(log_dir, phoenix_out_file)
+pid_file_path = os.path.join(pid_dir, phoenix_pid_file)
 
-hbase_env = {}
-if os.path.isfile(hbase_env_path):
-    p = subprocess.Popen(hbase_env_cmd, stdout = subprocess.PIPE)
-    for x in p.stdout:
-        (k, _, v) = tryDecode(x).partition('=')
-        hbase_env[k.strip()] = v.strip()
+def classpath():
+    """
+    Return the trace server classpath. The trace server jar holds only the
+    trace server classes, and the embedded client jar supplies Phoenix and HBase.
+    """
+    for (jar, description) in [(phoenix_utils.phoenix_traceserver_jar, 'phoenix-trace-server-*-runnable.jar'),
+                               (phoenix_utils.phoenix_client_embedded_jar, 'phoenix-client-embedded-hbase-*.jar')]:
+        if not jar:
+            sys.exit("ERROR: Cannot find %s. Looked in the source tree build output,"
+                     " the installation directory and PHOENIX_CLASS_PATH." % description)
+    entries = [phoenix_utils.hbase_conf_dir, phoenix_utils.hadoop_conf,
+               phoenix_utils.phoenix_traceserver_jar, phoenix_utils.slf4j_backend_jar,
+               phoenix_utils.logging_jar, phoenix_utils.otel_jars, phoenix_utils.bson_jar,
+               phoenix_utils.phoenix_client_embedded_jar]
+    # Java reads an empty classpath entry as the current directory, so the script drops empty entries.
+    parts = []
+    for entry in entries:
+        parts.extend(p for p in (entry or '').split(os.pathsep) if p)
+    return os.pathsep.join(parts)
 
-if 'JAVA_HOME' in hbase_env:
-    java_home = hbase_env['JAVA_HOME']
-if 'HBASE_PID_DIR' in hbase_env:
-    hbase_pid_dir = hbase_env['HBASE_PID_DIR']
-if 'HBASE_LOG_DIR' in hbase_env:
-    phoenix_log_dir = hbase_env['HBASE_LOG_DIR']
-if 'PHOENIX_TRACESERVER_OPTS' in hbase_env:
-    opts = hbase_env['PHOENIX_TRACESERVER_OPTS']
-
-log_file_path = os.path.join(phoenix_log_dir, phoenix_log_file)
-out_file_path = os.path.join(phoenix_log_dir, phoenix_out_file)
-pid_file_path = os.path.join(hbase_pid_dir, phoenix_pid_file)
-
-if java_home:
-    java = os.path.join(java_home, 'bin', 'java')
-else:
-    java = 'java'
-
-#    " -Xdebug -Xrunjdwp:transport=dt_socket,address=5005,server=y,suspend=n " + \
-#    " -XX:+UnlockCommercialFeatures -XX:+FlightRecorder -XX:FlightRecorderOptions=defaultrecording=true,dumponexit=true" + \
-java_cmd = '%(java)s  ' + \
-    '-cp ' + hbase_config_path + os.pathsep + phoenix_utils.hadoop_conf + os.pathsep + \
-    phoenix_utils.phoenix_traceserver_jar + os.pathsep + phoenix_utils.slf4j_backend_jar + os.pathsep + \
-    phoenix_utils.logging_jar + os.pathsep + phoenix_utils.otel_jars + os.pathsep + \
-    phoenix_utils.bson_jar + os.pathsep + \
-    phoenix_utils.phoenix_client_embedded_jar + os.pathsep + phoenix_utils.phoenix_queryserver_jar + \
-    " -Dproc_phoenixtraceserver" + \
-    " -Dlog4j2.configurationFile=file:" + os.path.join(phoenix_utils.current_dir, "log4j2.properties") + \
-    " -Dpsql.root.logger=%(root_logger)s" + \
-    " -Dpsql.log.dir=%(log_dir)s" + \
-    " -Dpsql.log.file=%(log_file)s" + \
-    " " + opts + \
-    " org.apache.phoenix.tracingwebapp.http.Main " + args
+def java_cmd(subcommand, args, root_logger, log_dir, log_file):
+    """
+    Return the Java command as a list of arguments. The list goes to the
+    operating system without a shell, so no argument needs quotes.
+    """
+    #    -Xdebug -Xrunjdwp:transport=dt_socket,address=5005,server=y,suspend=n
+    cmd = [phoenix_utils.java]
+    cmd.extend(phoenix_utils.jvm_module_flags.split())
+    cmd.extend(['-cp', classpath(),
+                '-Dproc_phoenixtraceserver',
+                '-Dlog4j2.configurationFile=file:' + os.path.join(phoenix_utils.current_dir, "log4j2.properties"),
+                '-Dpsql.root.logger=' + root_logger,
+                '-Dpsql.log.dir=' + log_dir,
+                '-Dpsql.log.file=' + log_file])
+    cmd.extend(shlex.split(opts, posix=(os.name != 'nt')))
+    # These flags come after the user options, so they always apply. They disable the agent and the SDK,
+    # also when JAVA_TOOL_OPTIONS attaches an agent. Thus the trace server never traces its own writes.
+    cmd.extend(['-Dotel.javaagent.enabled=false', '-Dotel.sdk.disabled=true'])
+    cmd.extend([MAIN_CLASS, subcommand])
+    cmd.extend(args)
+    return cmd
 
 if command == 'start':
     if not daemon_supported:
         sys.stderr.write("daemon mode not supported on this platform{}".format(os.linesep))
         sys.exit(-1)
 
+    cmd = java_cmd('serve', command_args, 'INFO,DRFA', log_dir, phoenix_log_file)
+
     # run in the background
-    d = os.path.dirname(out_file_path)
-    if not os.path.exists(d):
-        os.makedirs(d)
+    for d in [os.path.dirname(out_file_path), os.path.dirname(pid_file_path)]:
+        if not os.path.exists(d):
+            os.makedirs(d)
     with open(out_file_path, 'a+') as out:
         context = daemon.DaemonContext(
             pidfile = daemon.PidFile(pid_file_path, 'Trace Server already running, PID file found: %s' % pid_file_path),
@@ -151,7 +191,6 @@ if command == 'start':
         with context:
             # this block is the main() for the forked daemon process
             child = None
-            cmd = java_cmd % {'java': java, 'root_logger': 'INFO,DRFA', 'log_dir': phoenix_log_dir, 'log_file': phoenix_log_file}
 
             # notify the child when we're killed
             def handler(signum, frame):
@@ -160,8 +199,8 @@ if command == 'start':
                 sys.exit(0)
             signal.signal(signal.SIGTERM, handler)
 
-            print('%s launching %s' % (datetime.datetime.now(), cmd))
-            child = subprocess.Popen(cmd.split())
+            print('%s launching %s' % (datetime.datetime.now(), phoenix_utils.shell_quote(cmd)))
+            child = subprocess.Popen(cmd)
             sys.exit(child.wait())
 
 elif command == 'stop':
@@ -191,7 +230,8 @@ elif command == 'stop':
     os.kill(pid, signal.SIGTERM)
 
 else:
-    # run in the foreground using defaults from log4j.properties
-    cmd = java_cmd % {'java': java, 'root_logger': 'INFO,console', 'log_dir': '.', 'log_file': 'psql.log'}
-    splitcmd = cmd.split()
-    os.execvp(splitcmd[0], splitcmd)
+    # Run in the foreground and log to the console. The Java exit code is the script exit code.
+    cmd = java_cmd(command, command_args, 'INFO,console', '.', 'psql.log')
+    if os.name == 'nt':
+        sys.exit(subprocess.call(cmd))
+    os.execvp(cmd[0], cmd)

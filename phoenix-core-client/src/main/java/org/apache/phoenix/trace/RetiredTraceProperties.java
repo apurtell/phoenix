@@ -36,14 +36,14 @@ import org.apache.phoenix.thirdparty.com.google.common.annotations.VisibleForTes
  * Finds the retired tracing properties in a client configuration and logs a deprecation warning.
  * <p>
  * These properties configured the removed trace sink, trace reader and custom trace annotations.
- * They are deprecated. The warning names the keys and never their values, because a value can hold
- * sensitive data. A process logs the warning at most once.
+ * These properties are retired, and Phoenix ignores them. The warning names the keys and never
+ * their values, because a value can hold sensitive data. A process logs the warning at most once.
  */
 public final class RetiredTraceProperties {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(RetiredTraceProperties.class);
 
-  // The keys are literal strings, so this list stays valid after the old constants go away.
+  // The public constants for these keys are removed, so the list holds literal strings.
   private static final List<String> RETIRED_KEYS =
     Collections.unmodifiableList(Arrays.asList("phoenix.trace.enabled", "phoenix.trace.batchSize",
       "phoenix.trace.threadPoolSize", "phoenix.trace.traceBufferSize",
@@ -88,8 +88,8 @@ public final class RetiredTraceProperties {
       }
     }
     if (!found.isEmpty() && WARNED.compareAndSet(false, true)) {
-      LOGGER.warn("The client configuration holds the retired tracing properties {}. They are "
-        + "deprecated and will be removed. Tracing now uses OpenTelemetry.", found);
+      LOGGER.warn("The client configuration holds the retired tracing properties {}. Phoenix "
+        + "ignores these properties. Tracing now uses OpenTelemetry.", found);
       return true;
     }
     return false;

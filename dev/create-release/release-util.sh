@@ -602,25 +602,31 @@ make_binary_release() {
       local hbase_suffix="-hbase-${profile}"
     fi
     local base_name="${project}${hbase_suffix}-${version}"
-    rm -rf ../"${base_name}"-bin*
+    rm -rf ../"${base_name}"-bin* ../"${base_name}"-trace*
 
     git clean -d -f -x
     kick_gpg_agent
     "${MVN[@]}" clean package -DskipTests -Dcheckstyle.skip=true "${PUBLISH_PROFILES[@]}" "-Dhbase.profile=${profile}"
 
     # Check there is a bin gz output. The build may not produce one: e.g. hbase-thirdparty.
+    # Phoenix also makes a trace gz output. This is the tracing overlay for the bin tarball.
+    # It gets a signature and a checksum, as the bin tarball does. Only Phoenix makes a trace
+    # tarball, so the step reports a missing one only for Phoenix.
     local f_bin_prefix="./${PROJECT}-assembly/target/${base_name}"
-    if ls "${f_bin_prefix}"*-bin.tar.gz &>/dev/null; then
-      cp "${f_bin_prefix}"*-bin.tar.gz ..
-      cd .. || exit
-      for i in "${base_name}"*-bin.tar.gz; do
-        "${GPG}" "${GPG_ARGS[@]}" --armour --output "${i}.asc" --detach-sig "${i}"
-        "${GPG}" "${GPG_ARGS[@]}" --print-md SHA512 "${i}" > "${i}.sha512"
-      done
-      cd "$project" || exit
-    else
-      echo "No ${f_bin_prefix}*-bin.tar.gz product; expected?"
-    fi
+    local kind
+    for kind in bin trace; do
+      if ls "${f_bin_prefix}"*-"${kind}".tar.gz &>/dev/null; then
+        cp "${f_bin_prefix}"*-"${kind}".tar.gz ..
+        cd .. || exit
+        for i in "${base_name}"*-"${kind}".tar.gz; do
+          "${GPG}" "${GPG_ARGS[@]}" --armour --output "${i}.asc" --detach-sig "${i}"
+          "${GPG}" "${GPG_ARGS[@]}" --print-md SHA512 "${i}" > "${i}.sha512"
+        done
+        cd "$project" || exit
+      elif [[ "$kind" == "bin" || "$project" == "phoenix" ]]; then
+        echo "No ${f_bin_prefix}*-${kind}.tar.gz product; expected?"
+      fi
+    done
   done
   cd .. || exit
   stop_step "${timing_token}"

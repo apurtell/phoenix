@@ -234,17 +234,13 @@ public interface QueryServices extends SQLCloseable {
     "phoenix.metadata.server.lookup.timeout.ms";
 
   // Config parameters for tracing. Tracing uses OpenTelemetry. The configuration of the
-  // OpenTelemetry agent or SDK controls the export of spans. The frequency, probability threshold
-  // and statement text properties control the tracing request of a client connection. The other
-  // properties are deprecated. A connection logs a warning when it finds one of them.
+  // OpenTelemetry agent or SDK controls the export of spans. These properties control the tracing
+  // request of a client connection. A connection logs a warning when it finds a retired property.
   /**
    * The default tracing request of a connection that does not run TRACE ON. The value is
    * {@code never}, {@code always} or {@code probability}.
    */
   public static final String TRACING_FREQ_ATTRIB = "phoenix.trace.frequency";
-  /** @deprecated Use OpenTelemetry agent configuration instead */
-  @Deprecated
-  public static final String TRACING_PAGE_SIZE_ATTRIB = "phoenix.trace.read.pagesize";
   /** The sampling ratio, from 0.0 to 1.0, when the tracing frequency is {@code probability}. */
   public static final String TRACING_PROBABILITY_THRESHOLD_ATTRIB =
     "phoenix.trace.probability.threshold";
@@ -252,23 +248,7 @@ public interface QueryServices extends SQLCloseable {
    * Whether statement root spans record the SQL text. The text can hold sensitive literal values,
    * so it is off by default.
    */
-  public static final String TRACING_STATEMENT_TEXT_ENABLED_ATTRIB =
-    "phoenix.trace.statement.text.enabled";
-  public static final String TRACING_STATS_TABLE_NAME_ATTRIB = "phoenix.trace.statsTableName";
-  public static final String TRACING_CUSTOM_ANNOTATION_ATTRIB_PREFIX =
-    "phoenix.trace.custom.annotation.";
-  /** @deprecated Use OpenTelemetry agent configuration instead */
-  @Deprecated
-  public static final String TRACING_ENABLED = "phoenix.trace.enabled";
-  /** @deprecated Use OpenTelemetry agent configuration instead */
-  @Deprecated
-  public static final String TRACING_BATCH_SIZE = "phoenix.trace.batchSize";
-  /** @deprecated Use OpenTelemetry agent configuration instead */
-  @Deprecated
-  public static final String TRACING_THREAD_POOL_SIZE = "phoenix.trace.threadPoolSize";
-  /** @deprecated Use OpenTelemetry agent configuration instead */
-  @Deprecated
-  public static final String TRACING_TRACE_BUFFER_SIZE = "phoenix.trace.traceBufferSize";
+  String TRACING_STATEMENT_TEXT_ENABLED_ATTRIB = "phoenix.trace.statement.text.enabled";
 
   public static final String USE_REVERSE_SCAN_ATTRIB = "phoenix.query.useReverseScan";
 

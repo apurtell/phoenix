@@ -28,32 +28,10 @@
   <name>Phoenix - Trace Server</name>
   <description>Trace server that receives, stores and shows Phoenix traces</description>
 
-  <properties>
-    <!-- tracing webapp only versions -->
-    <servlet.api.version>3.1.0</servlet.api.version>
-  </properties>
-
   <dependencies>
-    <dependency>
-      <groupId>javax.servlet</groupId>
-      <artifactId>javax.servlet-api</artifactId>
-      <version>${servlet.api.version}</version>
-    </dependency>
-    <dependency>
-      <groupId>org.eclipse.jetty</groupId>
-      <artifactId>jetty-server</artifactId>
-      <version>${jetty.version}</version>
-    </dependency>
-    <dependency>
-      <groupId>org.eclipse.jetty</groupId>
-      <artifactId>jetty-util</artifactId>
-      <version>${jetty.version}</version>
-    </dependency>
-    <dependency>
-      <groupId>org.eclipse.jetty</groupId>
-      <artifactId>jetty-webapp</artifactId>
-      <version>${jetty.version}</version>
-    </dependency>
+    <!-- The runnable jar holds only the classes of this module. At run time,
+         phoenix-client-embedded supplies Phoenix, HBase, Hadoop and the Phoenix thirdparty
+         libraries, and the launcher supplies the logging jars. -->
     <dependency>
       <groupId>org.slf4j</groupId>
       <artifactId>slf4j-api</artifactId>
@@ -80,12 +58,78 @@
       <scope>provided</scope>
     </dependency>
     <dependency>
+      <groupId>org.apache.phoenix</groupId>
+      <artifactId>phoenix-core-client</artifactId>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.phoenix.thirdparty</groupId>
+      <artifactId>phoenix-shaded-commons-cli</artifactId>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-common</artifactId>
     </dependency>
     <dependency>
       <groupId>org.apache.hbase</groupId>
       <artifactId>hbase-common</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.hbase</groupId>
+      <artifactId>hbase-client</artifactId>
+      <scope>provided</scope>
+    </dependency>
+
+    <!-- Test dependencies -->
+    <dependency>
+      <groupId>junit</groupId>
+      <artifactId>junit</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.mongodb</groupId>
+      <artifactId>bson</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.phoenix</groupId>
+      <artifactId>phoenix-core</artifactId>
+      <type>test-jar</type>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.phoenix</groupId>
+      <artifactId>phoenix-hbase-compat-${hbase.compat.version}</artifactId>
+      <scope>test</scope>
+      <optional>false</optional>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.hbase</groupId>
+      <artifactId>hbase-it</artifactId>
+      <type>test-jar</type>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.hbase</groupId>
+      <artifactId>hbase-server</artifactId>
+      <type>test-jar</type>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.hbase</groupId>
+      <artifactId>hbase-testing-util</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>jul-to-slf4j</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>jcl-over-slf4j</artifactId>
+      <scope>test</scope>
     </dependency>
   </dependencies>
 
@@ -94,20 +138,39 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-failsafe-plugin</artifactId>
-        <configuration>
-          <skipITs>true</skipITs>
-        </configuration>
-      </plugin>
-      <plugin>
-        <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-surefire-plugin</artifactId>
-        <configuration>
-          <skip>true</skip>
-        </configuration>
       </plugin>
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>build-helper-maven-plugin</artifactId>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <configuration>
+          <!-- The tests need these jars at run time only: the Phoenix server code for the mini
+               cluster, the HBase test utilities and the logging bridges. -->
+          <ignoredUnusedDeclaredDependencies>
+            <ignoredUnusedDeclaredDependency>org.apache.phoenix:phoenix-core</ignoredUnusedDeclaredDependency>
+            <ignoredUnusedDeclaredDependency>org.apache.phoenix:phoenix-hbase-compat-${hbase.compat.version}</ignoredUnusedDeclaredDependency>
+            <ignoredUnusedDeclaredDependency>org.apache.hbase:hbase-it</ignoredUnusedDeclaredDependency>
+            <ignoredUnusedDeclaredDependency>org.apache.hbase:hbase-testing-util</ignoredUnusedDeclaredDependency>
+            <ignoredUnusedDeclaredDependency>org.apache.logging.log4j:log4j-api</ignoredUnusedDeclaredDependency>
+            <ignoredUnusedDeclaredDependency>org.apache.logging.log4j:log4j-core</ignoredUnusedDeclaredDependency>
+            <ignoredUnusedDeclaredDependency>org.apache.logging.log4j:log4j-slf4j-impl</ignoredUnusedDeclaredDependency>
+            <ignoredUnusedDeclaredDependency>org.apache.logging.log4j:log4j-1.2-api</ignoredUnusedDeclaredDependency>
+            <ignoredUnusedDeclaredDependency>org.slf4j:jul-to-slf4j</ignoredUnusedDeclaredDependency>
+            <ignoredUnusedDeclaredDependency>org.slf4j:jcl-over-slf4j</ignoredUnusedDeclaredDependency>
+          </ignoredUnusedDeclaredDependencies>
+        </configuration>
+        <executions>
+          <!-- The parent pom writes a classpath file for the other modules. The launcher builds the
+               trace server classpath, so this module does not write the file. Thus the file does
+               not go into the runnable jar. -->
+          <execution>
+            <id>create-mrapp-generated-classpath</id>
+            <phase>none</phase>
+          </execution>
+        </executions>
       </plugin>
       <plugin>
         <artifactId>maven-assembly-plugin</artifactId>
@@ -121,9 +184,10 @@
             <configuration>
               <attach>true</attach>
               <archive>
+                <!-- The launcher builds the classpath, so the manifest has no Class-Path. -->
                 <manifest>
-                  <addClasspath>true</addClasspath>
-                  <mainClass>org.apache.phoenix.tracingwebapp.http.Main</mainClass>
+                  <addClasspath>false</addClasspath>
+                  <mainClass>org.apache.phoenix.traceserver.TraceServerMain</mainClass>
                 </manifest>
               </archive>
               <finalName>${project.artifactId}-${project.version}</finalName>
@@ -134,72 +198,6 @@
           </execution>
         </executions>
       </plugin>
-      <plugin>
-        <groupId>org.apache.rat</groupId>
-        <artifactId>apache-rat-plugin</artifactId>
-        <configuration>
-          <excludes>
-            <exclude>**/webapp/**</exclude>
-            <exclude>**/*.xml</exclude>
-            <exclude>**/README.md</exclude>
-          </excludes>
-        </configuration>
-      </plugin>
     </plugins>
   </build>
-  <profiles>
-    <profile>
-      <!-- These tests fail with recent SSL libraries. See PHOENIX-6784.
-            You need to be using an older Linux distro, or use the
-            export OPENSSL_CONF=/dev/null
-            workaround to run these tests
-            -->
-      <id>jasmin-tests</id>
-      <activation>
-        <property>
-          <name>jasmine-tests</name>
-        </property>
-      </activation>
-      <build>
-        <plugins>
-          <plugin>
-            <groupId>com.github.searls</groupId>
-            <artifactId>jasmine-maven-plugin</artifactId>
-            <configuration>
-              <phantomjs>
-                <version>2.1.1</version>
-              </phantomjs>
-              <!--browserVersion>FIREFOX_16</browserVersion-->
-              <preloadSources combine.children="append">
-                <source>${project.basedir}/src/main/webapp/js/lib/jquery.min.js</source>
-                <source>${project.basedir}/src/main/webapp/js/lib/angular.js</source>
-                <source>${project.basedir}/src/main/webapp/js/lib/angular-route.js</source>
-                <source>${project.basedir}/src/main/webapp/js/lib/angular-mocks.js</source>
-                <source>${project.basedir}/src/main/webapp/js/lib/ng-google-chart.js</source>
-                <source>${project.basedir}/src/main/webapp/js/lib/bootstrap.js</source>
-                <source>${project.basedir}/src/main/webapp/js/lib/ui-bootstrap-tpls.js</source>
-                <source>${project.basedir}/src/main/webapp/js/controllers/accordion-controllers.js</source>
-                <source>${project.basedir}/src/main/webapp/js/controllers/timeline-controllers.js</source>
-                <source>${project.basedir}/src/main/webapp/js/controllers/search-controllers.js</source>
-                <source>${project.basedir}/src/main/webapp/js/controllers/dependency-tree-controllers.js</source>
-                <source>${project.basedir}/src/main/webapp/js/app.js</source>
-                <source>${project.basedir}/src/main/webapp/js/controllers/list-controllers.js</source>
-                <source>${project.basedir}/src/main/webapp/js/controllers/trace-count-controllers.js</source>
-                <source>${project.basedir}/src/main/webapp/js/controllers/trace-distribution-controllers.js</source>
-              </preloadSources>
-              <!--jsSrcDir>${basedir}/src/main/webapp/js/controllers</jsSrcDir-->
-              <jsTestSrcDir>${basedir}/src/test/webapp/js/specs</jsTestSrcDir>
-            </configuration>
-            <executions>
-              <execution>
-                <goals>
-                  <goal>test</goal>
-                </goals>
-              </execution>
-            </executions>
-          </plugin>
-        </plugins>
-      </build>
-    </profile>
-  </profiles>
 </project>

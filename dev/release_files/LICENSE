@@ -261,25 +261,6 @@ icu4j (https://github.com/unicode-org/icu) Copyright (c) 2016 and later Unicode,
 This product bundles the following products which are licensed with
 the MIT License
 
-AngularJS (https://angularjs.org/) Copyright (c) 2010-2016 Google, Inc.
-
-Bootstrap (http://getbootstrap.com/) Copyright (c) 2011-2015 Twitter, Inc.
-GLYPHICONS Halflings is also included as a part of Bootstrap.
-
-jQuery (https://jquery.org/) Copyright 2005, 2014 jQuery Foundation, Inc. and
-other contributors
-
-sizzle.js (http://sizzlejs.com) Copyright 2008, 2014 jQuery Foundation, Inc. and
-other contributors
-
-Angular Google Chart (https://github.com/angular-google-chart/angular-google-chart)
-Copyright (c) 2013 Nicolas Bouillon
-
-angular-ui-bootstrap (http://angular-ui.github.io/bootstrap/) Copyright (c) 2012-2016 the AngularUI
-Team, https://github.com/organizations/angular-ui/teams/291112
-
-Font Awesome CSS (http://fontawesome.io/).
-
 JRuby jcodings 1.0.8 (https://github.com/jruby/jcodings)
 
 JRuby joni 2.1.2 (https://github.com/jruby/joni)
@@ -293,11 +274,6 @@ HSQLDB (http://hsqldb.org/)
 
   For work originally developed by the Hypersonic SQL Group:
   Copyright (c) 1995-2000 by the Hypersonic SQL Group.
-
----
-
-This product bundles Font Awesome fonts (http://fontawesome.io/) which is licensed
-under the SIL OFL 1.1 License.
 
 ---
 

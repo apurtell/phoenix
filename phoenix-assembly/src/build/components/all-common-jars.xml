@@ -57,5 +57,14 @@
         <include>phoenix-pherf.jar</include>
       </includes>
     </fileSet>
+    <!-- The thin trace server jar. It runs on the embedded client jar. -->
+    <fileSet>
+      <directory>${project.basedir}/../phoenix-trace-server/target</directory>
+      <outputDirectory>/</outputDirectory>
+      <includes>
+        <include>phoenix-trace-server-${project.version}-runnable.jar</include>
+        <include>phoenix-trace-server.jar</include>
+      </includes>
+    </fileSet>
   </fileSets>
 </component>
