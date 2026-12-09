@@ -90,6 +90,16 @@ public final class FakeTraceStore implements TraceStore {
     }
   }
 
+  /**
+   * Adds an OPS row.
+   * @param minuteMs the start of the minute in milliseconds since the epoch
+   * @param hist     the encoded latency histogram of the row
+   */
+  public void addOps(long minuteMs, String service, String name, long count, long errors,
+    byte[] hist) {
+    ops.add(new OpsRow(minuteMs, service, name, count, errors, hist));
+  }
+
   /** Returns a factory that gives this store to each request. */
   Factory factory() {
     return () -> {

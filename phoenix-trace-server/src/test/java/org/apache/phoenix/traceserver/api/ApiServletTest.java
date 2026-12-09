@@ -210,8 +210,26 @@ public class ApiServletTest {
       "\"roles\":[\"admin\",\"viewer\"]", "\"scope\":\"all\"", "\"csrfHeader\":\"X-XSRF-HEADER\"",
       "\"insecure\":false");
     Result alice = get(ALICE, "/me");
-    assertContains(alice, "\"admin\":false", "\"roles\":[\"viewer\"]", "\"scope\":\"own\"");
+    assertContains(alice, "\"user\":\"alice\"", "\"admin\":false", "\"roles\":[\"viewer\"]",
+      "\"scope\":\"own\"", "\"insecure\":false");
+    // A viewer with the all scope sees every trace but holds no admin role.
+    Result viewer = get(VIEWER, "/me");
+    assertEquals(200, viewer.status);
+    assertContains(viewer, "\"user\":\"viewer\"", "\"admin\":false", "\"roles\":[\"viewer\"]",
+      "\"scope\":\"all\"", "\"insecure\":false");
+    Result insecure = get(new ApiCaller("anonymous", true, ViewerScope.OWN, true), "/me");
+    assertContains(insecure, "\"user\":\"anonymous\"", "\"admin\":true", "\"scope\":\"all\"",
+      "\"insecure\":true");
     assertError(get(ALICE, "/me", "x=1"), 400);
+    // The page sends the CSRF header that the server names, so a custom name must reach it.
+    Configuration conf = new Configuration(false);
+    conf.set(TraceServerConfig.HTTP_CSRF_HEADER_KEY, " X-Trace-Csrf ");
+    ApiServlet custom =
+      new ApiServlet(conf, clock, stats, sink, store.factory(), new AuditLog(auditLogger),
+        new Redeleter(store.factory(), stats, scheduler, Redeleter.MAX_PENDING_TRACES));
+    Result named = call(custom, VIEWER, "GET", "/me", null, new Result());
+    assertEquals(200, named.status);
+    assertContains(named, "\"csrfHeader\":\"X-Trace-Csrf\"");
     assertEquals(0, store.opened);
   }
 
@@ -457,6 +475,26 @@ public class ApiServletTest {
     assertError(get(ALICE, "/ops", "limit=0"), 400);
     assertEquals(200, get(ALICE, "/ops", "sort=name").status);
     assertEquals(200, get(ALICE, "/ops", "sort=errors").status);
+  }
+
+  @Test
+  public void testOpsWithoutSamplesHaveNullPercentiles() throws Exception {
+    long minute = ApiServlet.opsMinute(NOW_MS - 60_000L);
+    store.ops.add(new FakeTraceStore.OpsRow(minute, "a", "none", 3, 0, null));
+    store.ops.add(new FakeTraceStore.OpsRow(minute, "a", "bad", 2, 0, new byte[] { 7 }));
+    store.ops.add(new FakeTraceStore.OpsRow(minute, "a", "zero", 1, 0, histogram(0L, 1)));
+    String zero = String.valueOf(LatencyHistogram.decode(histogram(0L, 1)).percentile(0.5));
+    Result ops = get(ALICE, "/ops", "sort=p99");
+    assertContains(ops, "\"badHistograms\":1",
+      "{\"service\":\"a\",\"name\":\"none\",\"count\":\"3\",\"errors\":\"0\","
+        + "\"p50Ns\":null,\"p95Ns\":null,\"p99Ns\":null}",
+      "{\"service\":\"a\",\"name\":\"bad\",\"count\":\"2\",\"errors\":\"0\","
+        + "\"p50Ns\":null,\"p95Ns\":null,\"p99Ns\":null}",
+      "{\"service\":\"a\",\"name\":\"zero\",\"count\":\"1\",\"errors\":\"0\"," + "\"p50Ns\":\""
+        + zero + "\",\"p95Ns\":\"" + zero + "\",\"p99Ns\":\"" + zero + "\"}");
+    String text = ops.text();
+    assertTrue(text.indexOf("\"zero\"") < text.indexOf("\"bad\""));
+    assertTrue(text.indexOf("\"bad\"") < text.indexOf("\"none\""));
   }
 
   @Test

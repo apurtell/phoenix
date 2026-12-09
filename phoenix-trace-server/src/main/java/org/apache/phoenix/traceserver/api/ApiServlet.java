@@ -683,6 +683,7 @@ public final class ApiServlet extends HttpServlet {
       json.name("name").value(op.name);
       json.name("count").value(op.count);
       json.name(ERRORS).value(op.errors);
+      // The percentiles are null when the merged histogram has no samples.
       json.name("p50Ns").value(op.p50());
       json.name("p95Ns").value(op.p95());
       json.name("p99Ns").value(op.p99());

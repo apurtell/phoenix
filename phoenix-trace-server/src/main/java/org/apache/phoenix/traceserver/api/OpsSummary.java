@@ -32,6 +32,9 @@ import org.apache.phoenix.traceserver.model.LatencyHistogram;
  * Two caps bound the work: the number of rows to read and the number of distinct operations. When a
  * cap applies, the summary is marked as truncated. A histogram that does not decode is skipped and
  * counted, and its row still adds to the counts.
+ * <p>
+ * An operation whose rows give no histogram samples has no percentiles. Its percentiles are null,
+ * and the p99 order puts it last.
  */
 final class OpsSummary implements TraceStore.OpsConsumer {
 
@@ -56,16 +59,31 @@ final class OpsSummary implements TraceStore.OpsConsumer {
       this.name = name;
     }
 
-    long p50() {
-      return histogram.percentile(0.50);
+    /** Returns true if no row of the operation gave a histogram sample. */
+    boolean isEmpty() {
+      return histogram.count() == 0;
     }
 
-    long p95() {
-      return histogram.percentile(0.95);
+    /** Returns the 50th percentile in nanoseconds, or null if the histogram has no samples. */
+    Long p50() {
+      return percentile(0.50);
     }
 
-    long p99() {
-      return histogram.percentile(0.99);
+    /** Returns the 95th percentile in nanoseconds, or null if the histogram has no samples. */
+    Long p95() {
+      return percentile(0.95);
+    }
+
+    /** Returns the 99th percentile in nanoseconds, or null if the histogram has no samples. */
+    Long p99() {
+      return percentile(0.99);
+    }
+
+    /**
+     * An empty histogram has no percentile. A null value keeps it apart from a real small latency.
+     */
+    private Long percentile(double quantile) {
+      return isEmpty() ? null : histogram.percentile(quantile);
     }
   }
 
@@ -130,7 +148,11 @@ final class OpsSummary implements TraceStore.OpsConsumer {
         order = Comparator.comparingLong((Op o) -> o.errors).reversed().thenComparing(byName);
         break;
       case P99:
-        order = Comparator.comparingLong(Op::p99).reversed().thenComparing(byName);
+        // An operation with no samples has no p99, so it goes after every operation that has one.
+        order = Comparator.comparing(Op::isEmpty)
+          .thenComparing(
+            Comparator.comparingLong((Op o) -> o.histogram.percentile(0.99)).reversed())
+          .thenComparing(byName);
         break;
       case NAME:
         order = byName;

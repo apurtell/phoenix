@@ -19,6 +19,8 @@ package org.apache.phoenix.traceserver.api;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.util.List;
@@ -71,6 +73,31 @@ public class OpsSummaryTest {
     assertFalse(s.isTruncated());
     assertEquals(2, s.sorted(OpsSummary.Sort.NAME, 2).size());
     assertTrue(s.isTruncated());
+  }
+
+  @Test
+  public void testEmptyHistogramHasNoPercentiles() {
+    OpsSummary s = new OpsSummary(100, 100);
+    s.accept("s", "none", 7, 0, null);
+    s.accept("s", "bad", 9, 0, new byte[] { 99 });
+    s.accept("s", "blank", 8, 0, new LatencyHistogram().encode());
+    s.accept("s", "zero", 1, 0, histogram(0L, 1));
+    List<OpsSummary.Op> ops = s.sorted(OpsSummary.Sort.P99, 10);
+    assertEquals(4, ops.size());
+    OpsSummary.Op zero = ops.get(0);
+    assertEquals("zero", zero.name);
+    assertFalse(zero.isEmpty());
+    assertNotNull(zero.p50());
+    assertEquals(LatencyHistogram.decode(histogram(0L, 1)).percentile(0.99), (long) zero.p99());
+    for (OpsSummary.Op op : ops.subList(1, 4)) {
+      assertTrue(op.isEmpty());
+      assertNull(op.p50());
+      assertNull(op.p95());
+      assertNull(op.p99());
+    }
+    assertEquals("bad", ops.get(1).name);
+    assertEquals("blank", ops.get(2).name);
+    assertEquals("none", ops.get(3).name);
   }
 
   @Test

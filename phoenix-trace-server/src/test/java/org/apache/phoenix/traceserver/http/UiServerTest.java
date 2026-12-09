@@ -26,6 +26,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -35,8 +36,10 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import javax.net.ssl.HttpsURLConnection;
 import javax.servlet.http.HttpServlet;
@@ -169,6 +172,68 @@ public class UiServerTest {
     }
   }
 
+  /** Returns the names of the files of the web application, in name order. */
+  private static List<String> assetNames() throws Exception {
+    URL url = UiServerTest.class.getClassLoader()
+      .getResource(TraceServerConfig.WEBAPPS_DIR + "/" + TraceServerConfig.WEBAPP_NAME);
+    assertNotNull(url);
+    File[] files = new File(url.toURI()).listFiles(File::isFile);
+    assertNotNull(files);
+    List<String> names = new ArrayList<>();
+    for (File f : files) {
+      names.add(f.getName());
+    }
+    Collections.sort(names);
+    assertTrue(names.toString(), names.contains("index.html"));
+    assertTrue(names.toString(), names.contains("app.js"));
+    return names;
+  }
+
+  private static String assetText(String name) throws IOException {
+    String path = TraceServerConfig.WEBAPPS_DIR + "/" + TraceServerConfig.WEBAPP_NAME + "/" + name;
+    try (InputStream in = UiServerTest.class.getClassLoader().getResourceAsStream(path)) {
+      assertNotNull(path, in);
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      byte[] buf = new byte[4096];
+      for (int n; (n = in.read(buf)) > 0;) {
+        out.write(buf, 0, n);
+      }
+      return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+  }
+
+  /**
+   * Checks the media type of an asset. A module script needs a script type, or the browser does not
+   * run it. Only the part before the parameters is compared.
+   */
+  private static void assertMediaType(String name, Response r) {
+    String type = r.header("Content-Type");
+    assertNotNull(name, type);
+    String media = type.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+    if (name.endsWith(".js")) {
+      assertTrue(name + " " + type,
+        media.equals("application/javascript") || media.equals("text/javascript"));
+    } else if (name.endsWith(".css")) {
+      assertEquals(name, "text/css", media);
+    } else if (name.endsWith(".html") || name.isEmpty()) {
+      assertEquals(name, "text/html", media);
+    } else {
+      fail("No media type rule for " + name);
+    }
+  }
+
+  /** Checks that the browser asks again for an asset, so a new release shows at once. */
+  private static void assertNoCache(String name, Response r) {
+    List<String> values = new ArrayList<>();
+    for (Map.Entry<String, List<String>> e : r.headers.entrySet()) {
+      if (e.getKey() != null && e.getKey().equalsIgnoreCase("Cache-Control")) {
+        values.addAll(e.getValue());
+      }
+    }
+    String all = String.join(",", values).toLowerCase(Locale.ROOT);
+    assertTrue(name + " " + values, all.contains("no-cache"));
+  }
+
   private static void assertSecurityHeaders(Response r, boolean api) {
     assertEquals(TraceServerConfig.CONTENT_SECURITY_POLICY, r.header("Content-Security-Policy"));
     assertEquals("nosniff", r.header("X-Content-Type-Options"));
@@ -218,6 +283,43 @@ public class UiServerTest {
   }
 
   @Test
+  public void testAssetsAreServed() throws Exception {
+    UiServer s = start(baseConf(), true);
+    for (String name : assetNames()) {
+      String path = "/" + name;
+      Response r = request(s, "GET", path, "viewer");
+      assertEquals(path, 200, r.status);
+      assertEquals(path, assetText(name), r.body);
+      assertMediaType(name, r);
+      assertSecurityHeaders(r, false);
+      assertNoCache(name, r);
+      assertNull(path, r.header("Strict-Transport-Security"));
+
+      Response head = request(s, "HEAD", path, "admin");
+      assertEquals(path, 200, head.status);
+      assertEquals(path, "", head.body);
+      assertMediaType(name, head);
+      assertSecurityHeaders(head, false);
+
+      // The assets need the same login as the API.
+      Response anonymous = request(s, "GET", path, null);
+      assertEquals(path, 401, anonymous.status);
+      assertEquals(path, "Test", anonymous.header("WWW-Authenticate"));
+      assertEquals(path, "401 Unauthorized\n", anonymous.body);
+      assertSecurityHeaders(anonymous, false);
+
+      Response stranger = request(s, "GET", path, "mallory");
+      assertEquals(path, 403, stranger.status);
+      assertEquals(path, "403 Forbidden\n", stranger.body);
+      assertSecurityHeaders(stranger, false);
+    }
+    Response root = request(s, "GET", "/", "viewer");
+    assertEquals(200, root.status);
+    assertMediaType("", root);
+    assertNoCache("/", root);
+  }
+
+  @Test
   public void testDeniedPathsAndMethods() throws Exception {
     UiServer s = start(baseConf(), true);
     for (String path : Arrays.asList("/jmx", "/conf", "/stacks", "/logLevel", "/metrics", "/prof",
@@ -229,6 +331,20 @@ public class UiServerTest {
     }
     for (String path : Arrays.asList("/jmx", "/conf", "/stacks", "/logs/", "/assets/app.js")) {
       assertEquals(path, 404, request(s, "GET", path, "admin").status);
+    }
+    // Only index.html and flat files with an asset suffix are assets. The guard refuses others.
+    for (String path : Arrays.asList("/app.mjs", "/data.json", "/other.html", "/js/app.js",
+      "/traces/abc", "/app.js/", "/app.JS", "/app.js;v=1", "/%61pp.js")) {
+      Response r = request(s, "GET", path, "admin");
+      assertEquals(path, 404, r.status);
+      assertEquals(path, "404 Not found\n", r.body);
+    }
+    assertNotEquals(200, request(s, "GET", "/static/app.js", "admin").status);
+    // An asset takes only GET and HEAD.
+    for (String method : Arrays.asList("POST", "OPTIONS", "DELETE", "PUT")) {
+      Response r = request(s, method, "/app.js", "admin", CSRF, "1");
+      assertEquals(method, 405, r.status);
+      assertEquals(method, "405 Method not allowed\n", r.body);
     }
     // The guard runs before authentication, so a denied path gives 404 and no challenge.
     for (String path : Arrays.asList("/jmx", "/conf")) {
@@ -314,6 +430,33 @@ public class UiServerTest {
   }
 
   @Test
+  public void testInsecureAssets() throws Exception {
+    UiServer s = start(baseConf(), false);
+    assertTrue(s.isInsecure());
+    for (String name : assetNames()) {
+      String path = "/" + name;
+      // The Host check covers the assets too, so a rebound name cannot read the page.
+      String rebound = raw(s, "GET " + path + " HTTP/1.1\r\nHost: attacker.example:" + s.getPort()
+        + "\r\nConnection: close\r\n\r\n");
+      assertTrue(path + " " + rebound, rebound.startsWith("HTTP/1.1 403"));
+      assertTrue(path + " " + rebound, rebound.endsWith("\r\n\r\n403 Forbidden\n"));
+      assertTrue(path + " " + rebound,
+        rebound.toLowerCase(Locale.ROOT).contains("\r\nx-content-type-options: nosniff\r\n"));
+      for (String host : Arrays.asList("localhost", "127.0.0.1")) {
+        String local = raw(s, "GET " + path + " HTTP/1.1\r\nHost: " + host + ":" + s.getPort()
+          + "\r\nConnection: close\r\n\r\n");
+        assertTrue(path + " " + host + " " + local, local.startsWith("HTTP/1.1 200"));
+      }
+      Response r = request(s, "GET", path, null);
+      assertEquals(path, 200, r.status);
+      assertEquals(path, assetText(name), r.body);
+      assertMediaType(name, r);
+      assertSecurityHeaders(r, false);
+      assertNoCache(name, r);
+    }
+  }
+
+  @Test
   public void testInsecureHosts() {
     assertEquals(new HashSet<>(Arrays.asList("localhost", "127.0.0.1")),
       UiServer.insecureHosts("127.0.0.1"));
@@ -354,6 +497,31 @@ public class UiServerTest {
     assertEquals(r.body, 200, r.status);
     assertEquals(TraceServerConfig.DEFAULT_HTTP_HSTS_VALUE, r.header("Strict-Transport-Security"));
     assertSecurityHeaders(r, true);
+
+    // The assets and the refusals carry the same headers over TLS.
+    for (String name : assetNames()) {
+      Response asset = tlsGet(s, certs, "/" + name, "admin");
+      assertEquals(name, 200, asset.status);
+      assertEquals(name, TraceServerConfig.DEFAULT_HTTP_HSTS_VALUE,
+        asset.header("Strict-Transport-Security"));
+      assertMediaType(name, asset);
+      assertSecurityHeaders(asset, false);
+      assertNoCache(name, asset);
+    }
+    Response anonymous = tlsGet(s, certs, "/app.js", null);
+    assertEquals(401, anonymous.status);
+    assertEquals(TraceServerConfig.DEFAULT_HTTP_HSTS_VALUE,
+      anonymous.header("Strict-Transport-Security"));
+    assertSecurityHeaders(anonymous, false);
+  }
+
+  private static Response tlsGet(UiServer s, TlsTestCerts certs, String path, String user)
+    throws Exception {
+    HttpsURLConnection c =
+      (HttpsURLConnection) new URL("https://127.0.0.1:" + s.getPort() + path).openConnection();
+    c.setSSLSocketFactory(certs.clientContextWithoutKey().getSocketFactory());
+    c.setHostnameVerifier((host, session) -> true);
+    return send(c, "GET", user);
   }
 
   @Test

@@ -16,14 +16,26 @@
   See the License for the specific language governing permissions and
   limitations under the License.
 -->
-<!-- The UI listener serves this directory. The UI replaces this page. -->
+<!-- The static shell of the UI. The app.js module fills the regions. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Phoenix Trace Server</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="views.css">
+<script type="module" src="app.js"></script>
 </head>
 <body>
-<h1>Phoenix Trace Server</h1>
-<p>The user interface is not available in this build.</p>
+<header class="app-header">
+<span class="app-title">Phoenix Trace Server</span>
+<nav id="ui-nav" class="app-nav" aria-label="Views"></nav>
+<span id="ui-user" class="app-user"></span>
+</header>
+<div id="ui-banners" class="app-banners"></div>
+<p id="ui-status" class="sr-only" role="status" aria-live="polite"></p>
+<main id="ui-main" class="app-main"></main>
+<noscript><p class="notice">This interface needs JavaScript.</p></noscript>
 </body>
 </html>
