@@ -118,11 +118,20 @@ public final class PhoenixTracing {
   }
 
   /**
-   * Record an exception on the given span and set its status to {@link StatusCode#ERROR}.
+   * Record an exception on the given span and set its status to {@link StatusCode#ERROR}. The
+   * status description is the exception message, or the exception class name when the message is
+   * null or empty.
    */
   public static void setError(Span span, Throwable error) {
     span.recordException(error);
-    span.setStatus(StatusCode.ERROR);
+    // The status description gives the failure reason directly. A reader does not have to open
+    // the exception event.
+    String description = "";
+    if (error != null) {
+      String message = error.getMessage();
+      description = message == null || message.isEmpty() ? error.getClass().getName() : message;
+    }
+    span.setStatus(StatusCode.ERROR, description);
   }
 
   /**
