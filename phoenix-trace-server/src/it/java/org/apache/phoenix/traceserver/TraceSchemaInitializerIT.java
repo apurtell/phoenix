@@ -238,6 +238,33 @@ public class TraceSchemaInitializerIT extends ParallelStatsDisabledIT {
   }
 
   @Test
+  public void testCheckMatchesTheColumnsOfInit() throws Exception {
+    assertEquals(ALL_OBJECTS, new SchemaInitializer(conn).check().missing());
+    initialize(WEEK);
+    SchemaInitializer.Check check = new SchemaInitializer(conn).check();
+    assertTrue(check.message(), check.isValid());
+  }
+
+  @Test
+  public void testCheckNamesAMissingColumn() throws Exception {
+    String ddl = TraceSchema.createSpansTable(WEEK);
+    String attrs = TraceSchema.Spans.ATTRS + " JSON, ";
+    assertTrue(ddl, ddl.contains(attrs));
+    initialize(WEEK);
+    try (Statement stmt = conn.createStatement()) {
+      stmt.execute("DROP TABLE " + TraceSchema.Spans.FULL_NAME);
+      stmt.execute(ddl.replace(attrs, ""));
+    }
+    // Init does not change a table that exists.
+    assertTrue(initialize(WEEK).created().isEmpty());
+    SchemaInitializer.Check check = new SchemaInitializer(conn).check();
+    assertFalse(check.isValid());
+    assertTrue(check.missing().isEmpty());
+    assertEquals(Arrays.asList("PHOENIX_TRACE.SPANS.ATTRS does not exist"), check.wrongColumns());
+    assertTrue(check.message(), check.message().contains("Drop the trace tables"));
+  }
+
+  @Test
   public void testMissingIndexIsCreated() throws Exception {
     initialize(WEEK);
     try (Statement stmt = conn.createStatement()) {
@@ -337,44 +364,63 @@ public class TraceSchemaInitializerIT extends ParallelStatsDisabledIT {
   @Test
   public void testOpsCountColumn() throws Exception {
     initialize(WEEK);
-    long minute = EnvironmentEdgeManager.currentTimeMillis() / 60000L;
+    // MINUTE is the start of the minute in epoch milliseconds.
+    long now = EnvironmentEdgeManager.currentTimeMillis();
+    long minute = now - now % 60000L;
     byte[] hist = "histogram".getBytes(StandardCharsets.UTF_8);
     try (PreparedStatement stmt = conn.prepareStatement("UPSERT INTO PHOENIX_TRACE.OPS "
-      + "(MINUTE, SERVICE, NAME, COUNT, ERRORS, HIST) VALUES (?, ?, ?, ?, ?, ?)")) {
+      + "(MINUTE, SERVICE, NAME, SERVER, COUNT, ERRORS, HIST) VALUES (?, ?, ?, ?, ?, ?, ?)")) {
       for (int i = 0; i < 2; i++) {
-        stmt.setLong(1, minute - i);
+        stmt.setLong(1, minute - i * 60000L);
         stmt.setString(2, "client");
         stmt.setString(3, "executeQuery");
-        stmt.setLong(4, 10L + i);
-        stmt.setLong(5, i);
-        stmt.setBytes(6, hist);
+        stmt.setString(4, "trace-a");
+        stmt.setLong(5, 10L + i);
+        stmt.setLong(6, i);
+        stmt.setBytes(7, hist);
         stmt.executeUpdate();
       }
+      // A second server has its own row in the same minute.
+      stmt.setLong(1, minute);
+      stmt.setString(2, "client");
+      stmt.setString(3, "executeQuery");
+      stmt.setString(4, "trace-b");
+      stmt.setLong(5, 5L);
+      stmt.setLong(6, 0L);
+      stmt.setBytes(7, hist);
+      stmt.executeUpdate();
     }
     conn.commit();
-    try (PreparedStatement stmt = conn.prepareStatement("SELECT MINUTE, COUNT, ERRORS, HIST "
-      + "FROM PHOENIX_TRACE.OPS WHERE MINUTE >= ? AND SERVICE = ? ORDER BY MINUTE DESC")) {
-      stmt.setLong(1, minute - 1);
+    try (PreparedStatement stmt = conn.prepareStatement("SELECT MINUTE, SERVER, COUNT, ERRORS, "
+      + "HIST FROM PHOENIX_TRACE.OPS WHERE MINUTE >= ? AND SERVICE = ? ORDER BY MINUTE DESC, "
+      + "SERVER")) {
+      stmt.setLong(1, minute - 60000L);
       stmt.setString(2, "client");
       try (ResultSet rs = stmt.executeQuery()) {
         assertTrue(rs.next());
         assertEquals(minute, rs.getLong(1));
-        assertEquals(10L, rs.getLong(2));
-        assertEquals(0L, rs.getLong(3));
-        assertArrayEquals(hist, rs.getBytes(4));
+        assertEquals("trace-a", rs.getString(2));
+        assertEquals(10L, rs.getLong(3));
+        assertEquals(0L, rs.getLong(4));
+        assertArrayEquals(hist, rs.getBytes(5));
         assertTrue(rs.next());
-        assertEquals(minute - 1, rs.getLong(1));
-        assertEquals(11L, rs.getLong(2));
-        assertEquals(1L, rs.getLong(3));
+        assertEquals(minute, rs.getLong(1));
+        assertEquals("trace-b", rs.getString(2));
+        assertEquals(5L, rs.getLong(3));
+        assertTrue(rs.next());
+        assertEquals(minute - 60000L, rs.getLong(1));
+        assertEquals("trace-a", rs.getString(2));
+        assertEquals(11L, rs.getLong(3));
+        assertEquals(1L, rs.getLong(4));
         assertFalse(rs.next());
       }
     }
     try (Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery(
       "SELECT SUM(COUNT), SUM(ERRORS), COUNT(*) FROM PHOENIX_TRACE.OPS WHERE NAME = 'executeQuery'")) {
       assertTrue(rs.next());
-      assertEquals(21L, rs.getLong(1));
+      assertEquals(26L, rs.getLong(1));
       assertEquals(1L, rs.getLong(2));
-      assertEquals(2L, rs.getLong(3));
+      assertEquals(3L, rs.getLong(3));
     }
   }
 

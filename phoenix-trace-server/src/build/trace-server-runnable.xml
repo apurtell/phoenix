@@ -28,9 +28,10 @@
     <format>jar</format>
   </formats>
   <includeBaseDirectory>false</includeBaseDirectory>
-  <!-- A thin jar that holds only the classes of this module. At run time,
-       phoenix-client-embedded supplies Phoenix, HBase, Hadoop and the Phoenix thirdparty
-       libraries, and the launcher supplies the logging jars. -->
+  <!-- A thin jar that holds the classes and resources of this module and the servlet API.
+       At run time, phoenix-client-embedded supplies Phoenix, HBase, Hadoop and the Phoenix
+       thirdparty libraries, and the launcher supplies the bson and logging jars.
+       phoenix-client-embedded does not hold the servlet API, so this jar holds it. -->
   <dependencySets>
     <dependencySet>
       <unpack>true</unpack>
@@ -38,6 +39,7 @@
       <useTransitiveDependencies>false</useTransitiveDependencies>
       <includes>
         <include>org.apache.phoenix:phoenix-trace-server</include>
+        <include>javax.servlet:javax.servlet-api</include>
       </includes>
     </dependencySet>
   </dependencySets>

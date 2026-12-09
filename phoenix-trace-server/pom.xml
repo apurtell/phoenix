@@ -28,10 +28,24 @@
   <name>Phoenix - Trace Server</name>
   <description>Trace server that receives, stores and shows Phoenix traces</description>
 
+  <!-- The tests compile against the OpenTelemetry API version in the opentelemetry.version
+       property of the root pom. -->
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>io.opentelemetry</groupId>
+        <artifactId>opentelemetry-bom</artifactId>
+        <version>${opentelemetry.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
   <dependencies>
-    <!-- The runnable jar holds only the classes of this module. At run time,
-         phoenix-client-embedded supplies Phoenix, HBase, Hadoop and the Phoenix thirdparty
-         libraries, and the launcher supplies the logging jars. -->
+    <!-- The runnable jar holds the classes and resources of this module and the servlet API.
+         At run time, phoenix-client-embedded supplies Phoenix, HBase, Hadoop and the Phoenix
+         thirdparty libraries, and the launcher supplies the bson and logging jars. -->
     <dependency>
       <groupId>org.slf4j</groupId>
       <artifactId>slf4j-api</artifactId>
@@ -70,15 +84,51 @@
     <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-common</artifactId>
+      <scope>provided</scope>
     </dependency>
     <dependency>
       <groupId>org.apache.hbase</groupId>
       <artifactId>hbase-common</artifactId>
+      <scope>provided</scope>
     </dependency>
     <dependency>
       <groupId>org.apache.hbase</groupId>
       <artifactId>hbase-client</artifactId>
       <scope>provided</scope>
+    </dependency>
+    <!-- The UI listener uses the HBase HTTP server and the Hadoop authentication filters.
+         phoenix-client-embedded supplies them at run time. The HTTP server brings the HBase
+         shaded Jetty, at the version that the HBase profile selects. -->
+    <dependency>
+      <groupId>org.apache.hbase</groupId>
+      <artifactId>hbase-http</artifactId>
+      <version>${hbase.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.hadoop</groupId>
+      <artifactId>hadoop-auth</artifactId>
+      <scope>provided</scope>
+    </dependency>
+    <!-- The ingest decoder reads protobuf with the Phoenix relocated runtime, which
+         phoenix-client-embedded supplies. No code uses the relocated Guava. Its declaration
+         stays until a decision removes it, as the dependency analysis entry explains. -->
+    <dependency>
+      <groupId>org.apache.phoenix.thirdparty</groupId>
+      <artifactId>phoenix-shaded-protobuf</artifactId>
+      <scope>provided</scope>
+    </dependency>
+    <!-- The JSON columns take BSON documents. The launcher puts the bson jar on the classpath. -->
+    <dependency>
+      <groupId>org.mongodb</groupId>
+      <artifactId>bson</artifactId>
+      <scope>provided</scope>
+    </dependency>
+    <!-- phoenix-client-embedded does not hold the servlet API, so the runnable jar holds it. -->
+    <dependency>
+      <groupId>javax.servlet</groupId>
+      <artifactId>javax.servlet-api</artifactId>
+      <version>${javax.servlet-api.version}</version>
     </dependency>
 
     <!-- Test dependencies -->
@@ -88,8 +138,42 @@
       <scope>test</scope>
     </dependency>
     <dependency>
-      <groupId>org.mongodb</groupId>
-      <artifactId>bson</artifactId>
+      <groupId>org.mockito</groupId>
+      <artifactId>mockito-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- The TLS tests make their certificates with the Hadoop key store test utility. -->
+    <dependency>
+      <groupId>org.apache.hadoop</groupId>
+      <artifactId>hadoop-common</artifactId>
+      <type>test-jar</type>
+      <scope>test</scope>
+    </dependency>
+    <!-- A test compares the attribute keys of the trace server with the client keys. -->
+    <dependency>
+      <groupId>io.opentelemetry</groupId>
+      <artifactId>opentelemetry-api</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- Tests decode the request bytes of the real OTLP exporter. -->
+    <dependency>
+      <groupId>io.opentelemetry</groupId>
+      <artifactId>opentelemetry-exporter-otlp-common</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.opentelemetry</groupId>
+      <artifactId>opentelemetry-sdk-trace</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.opentelemetry</groupId>
+      <artifactId>opentelemetry-sdk-common</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.opentelemetry</groupId>
+      <artifactId>opentelemetry-sdk-testing</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>
@@ -138,6 +222,43 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-failsafe-plugin</artifactId>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-enforcer-plugin</artifactId>
+        <executions>
+          <!-- The compile classpath holds libraries that phoenix-client-embedded relocates or
+               leaves out. Code that uses them compiles, but it fails at run time. This rule stops
+               such imports in the main code. The ingest decoder uses the Phoenix relocated
+               protobuf runtime only. -->
+          <execution>
+            <id>banned-trace-server-imports</id>
+            <goals>
+              <goal>enforce</goal>
+            </goals>
+            <phase>process-sources</phase>
+            <configuration>
+              <rules>
+                <RestrictImports>
+                  <includeTestCode>false</includeTestCode>
+                  <reason>phoenix-client-embedded does not hold these packages at these names. The ingest decoder uses only the Phoenix relocated protobuf runtime.</reason>
+                  <bannedImports>
+                    <bannedImport>com.google.protobuf.**</bannedImport>
+                    <bannedImport>org.apache.hbase.thirdparty.com.google.protobuf.**</bannedImport>
+                    <bannedImport>com.fasterxml.jackson.**</bannedImport>
+                    <bannedImport>org.codehaus.jackson.**</bannedImport>
+                    <bannedImport>com.google.gson.**</bannedImport>
+                    <bannedImport>io.netty.**</bannedImport>
+                    <bannedImport>org.apache.commons.lang3.**</bannedImport>
+                    <bannedImport>org.apache.commons.io.**</bannedImport>
+                    <bannedImport>org.apache.commons.codec.**</bannedImport>
+                    <bannedImport>io.opentelemetry.**</bannedImport>
+                  </bannedImports>
+                </RestrictImports>
+              </rules>
+            </configuration>
+          </execution>
+        </executions>
       </plugin>
       <plugin>
         <groupId>org.codehaus.mojo</groupId>

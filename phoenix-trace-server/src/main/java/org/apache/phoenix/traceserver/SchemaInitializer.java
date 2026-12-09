@@ -24,7 +24,12 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import org.apache.hadoop.hbase.client.ColumnFamilyDescriptor;
 import org.apache.hadoop.hbase.client.TableDescriptor;
 import org.apache.phoenix.jdbc.PhoenixConnection;
@@ -45,6 +50,10 @@ import org.slf4j.LoggerFactory;
  * TTL to the indexes of the table too.
  * <p>
  * The initializer issues no GRANT statements.
+ * <p>
+ * The startup check of the daemon also reads the columns of each table and index from the catalog.
+ * It compares them with the definitions in {@link TraceSchema}. The initializer does not repair a
+ * wrong column, because a CREATE with IF NOT EXISTS does not change an existing table.
  */
 public class SchemaInitializer {
 
@@ -105,6 +114,81 @@ public class SchemaInitializer {
     }
   }
 
+  /** The result of the startup check. */
+  public static final class Check {
+    private final List<String> missing;
+    private final List<String> wrongColumns;
+
+    Check(List<String> missing, List<String> wrongColumns) {
+      this.missing = Collections.unmodifiableList(new ArrayList<>(missing));
+      this.wrongColumns = Collections.unmodifiableList(new ArrayList<>(wrongColumns));
+    }
+
+    /** Returns the full names of the tables and indexes that do not exist. */
+    public List<String> missing() {
+      return missing;
+    }
+
+    /** Returns one description for each column that is missing or wrong. */
+    public List<String> wrongColumns() {
+      return wrongColumns;
+    }
+
+    /** Returns true if all objects exist and all columns match. */
+    public boolean isValid() {
+      return missing.isEmpty() && wrongColumns.isEmpty();
+    }
+
+    /** Returns the message for the operator, or an empty string if the check found no problem. */
+    public String message() {
+      StringBuilder sb = new StringBuilder();
+      if (!missing.isEmpty()) {
+        sb.append("The trace schema is not complete. These objects do not exist: ")
+          .append(String.join(", ", missing)).append(". Run 'traceserver.py init' first.");
+      }
+      if (!wrongColumns.isEmpty()) {
+        if (sb.length() > 0) {
+          sb.append(' ');
+        }
+        sb.append("The trace tables do not match this trace server: ")
+          .append(String.join("; ", wrongColumns))
+          .append(". Drop the trace tables and run 'traceserver.py init' again."
+            + " The drop deletes the stored traces.");
+      }
+      return sb.toString();
+    }
+  }
+
+  /** A column of a table or an index as the catalog gives it. */
+  static final class CatalogColumn {
+    private final String name;
+    private final String typeName;
+    private final Integer maxLength;
+    private final boolean nullable;
+    private final int keySeq;
+
+    /**
+     * @param name      the column name without a column family
+     * @param maxLength the declared length, or null for a type with no length
+     * @param keySeq    the position in the primary key from 1, or 0 if the column is not a key
+     */
+    CatalogColumn(String name, String typeName, Integer maxLength, boolean nullable, int keySeq) {
+      this.name = name;
+      this.typeName = typeName;
+      this.maxLength = maxLength;
+      this.nullable = nullable;
+      this.keySeq = keySeq;
+    }
+
+    String name() {
+      return name;
+    }
+
+    String type() {
+      return maxLength == null ? typeName : typeName + "(" + maxLength + ")";
+    }
+  }
+
   /**
    * The cluster operations of the initializer. Production uses a Phoenix connection. Unit tests
    * supply a fake, so they can test the decisions without a cluster.
@@ -118,6 +202,9 @@ public class SchemaInitializer {
 
     /** Returns the TTL of each column family of the HBase table of a table or an index. */
     int[] columnFamilyTtls(String fullName) throws SQLException;
+
+    /** Returns the columns of a table or an index in the trace schema. */
+    List<CatalogColumn> columns(String name) throws SQLException;
 
     /** Runs one DDL statement. */
     void execute(String sql) throws SQLException;
@@ -183,6 +270,129 @@ public class SchemaInitializer {
   }
 
   /**
+   * Returns the full names of the trace tables and indexes that do not exist. The method reads the
+   * catalog and changes nothing, so the daemon can refuse to start without the schema.
+   */
+  public List<String> missing() throws SQLException {
+    List<String> missing = new ArrayList<>();
+    for (TraceSchema.Table table : TraceSchema.Table.values()) {
+      if (!catalog.exists(table.tableName())) {
+        missing.add(table.fullName());
+      }
+      for (TraceSchema.Index index : table.indexes()) {
+        if (!catalog.exists(index.indexName())) {
+          missing.add(index.fullName());
+        }
+      }
+    }
+    return missing;
+  }
+
+  /**
+   * Checks the trace schema for the daemon start. The method finds the missing tables and indexes.
+   * For each object that exists, it compares the columns with {@link TraceSchema}: the name, the
+   * type, the null rule of a table column and the position in the primary key. It reads the catalog
+   * and changes nothing.
+   */
+  public Check check() throws SQLException {
+    List<String> missing = new ArrayList<>();
+    List<String> wrong = new ArrayList<>();
+    for (TraceSchema.Table table : TraceSchema.Table.values()) {
+      if (catalog.exists(table.tableName())) {
+        checkTable(table, wrong);
+      } else {
+        missing.add(table.fullName());
+      }
+      for (TraceSchema.Index index : table.indexes()) {
+        if (catalog.exists(index.indexName())) {
+          checkIndex(index, wrong);
+        } else {
+          missing.add(index.fullName());
+        }
+      }
+    }
+    return new Check(missing, wrong);
+  }
+
+  private void checkTable(TraceSchema.Table table, List<String> wrong) throws SQLException {
+    Map<String, CatalogColumn> actual = byName(catalog.columns(table.tableName()));
+    List<String> key = table.primaryKey();
+    for (TraceSchema.Column column : table.columns()) {
+      String where = table.fullName() + "." + column.name();
+      CatalogColumn found = actual.get(column.name());
+      if (found == null) {
+        wrong.add(where + " does not exist");
+        continue;
+      }
+      checkType(where, column, found, wrong);
+      if (column.isNotNull() && found.nullable) {
+        wrong.add(where + " allows null values, but it must be NOT NULL");
+      } else if (!column.isNotNull() && !found.nullable) {
+        wrong.add(where + " is NOT NULL, but it must allow null values");
+      }
+      checkKey(where, key.indexOf(column.name()) + 1, found.keySeq, wrong);
+    }
+  }
+
+  /**
+   * Checks the columns of an index. Phoenix changes the type and the null rule of some index
+   * columns. An indexed column that allows null values can get a type with a variable width. Thus
+   * the method does not check the type of such a column, and it does not check the null rules.
+   */
+  private void checkIndex(TraceSchema.Index index, List<String> wrong) throws SQLException {
+    Map<String, CatalogColumn> actual = byName(catalog.columns(index.indexName()));
+    List<String> key = index.keyColumns();
+    Set<String> indexed = new HashSet<>(index.indexedColumns());
+    List<String> expected = new ArrayList<>(key);
+    expected.addAll(index.includedColumns());
+    for (String name : expected) {
+      String where = index.fullName() + "." + name;
+      CatalogColumn found = actual.get(name);
+      if (found == null) {
+        wrong.add(where + " does not exist");
+        continue;
+      }
+      TraceSchema.Column column = index.table().findColumn(name);
+      if (!indexed.contains(name) || column.isNotNull()) {
+        checkType(where, column, found, wrong);
+      }
+      checkKey(where, key.indexOf(name) + 1, found.keySeq, wrong);
+    }
+  }
+
+  private static Map<String, CatalogColumn> byName(List<CatalogColumn> columns) {
+    Map<String, CatalogColumn> result = new HashMap<>();
+    for (CatalogColumn c : columns) {
+      result.put(c.name, c);
+    }
+    return result;
+  }
+
+  private static void checkType(String where, TraceSchema.Column column, CatalogColumn found,
+    List<String> wrong) {
+    if (
+      !column.typeName().equals(found.typeName)
+        || !Objects.equals(column.maxLength(), found.maxLength)
+    ) {
+      wrong.add(
+        where + " has the type " + found.type() + ", but it must have the type " + column.type());
+    }
+  }
+
+  private static void checkKey(String where, int expected, int actual, List<String> wrong) {
+    if (expected == actual) {
+      return;
+    }
+    if (expected == 0) {
+      wrong.add(where + " is in the primary key, but it must not be");
+    } else if (actual == 0) {
+      wrong.add(where + " is not in the primary key, but it must be key column " + expected);
+    } else {
+      wrong.add(where + " is key column " + actual + ", but it must be key column " + expected);
+    }
+  }
+
+  /**
    * Returns the TTL of a table or an index. Phoenix keeps the same TTL in all column families. If a
    * family differs from the target, the method returns the TTL of that family, so the caller sets
    * the TTL again.
@@ -244,6 +454,36 @@ public class SchemaInitializer {
         ttls[i] = families[i].getTimeToLive();
       }
       return ttls;
+    }
+
+    @Override
+    public List<CatalogColumn> columns(String name) throws SQLException {
+      List<CatalogColumn> result = new ArrayList<>();
+      // The name is a LIKE pattern, so compare the names of the rows.
+      try (
+        ResultSet rs = connection.getMetaData().getColumns(null, TraceSchema.SCHEMA, name, null)) {
+        while (rs.next()) {
+          if (
+            !TraceSchema.SCHEMA.equals(rs.getString("TABLE_SCHEM"))
+              || !name.equals(rs.getString("TABLE_NAME"))
+          ) {
+            continue;
+          }
+          String column = rs.getString("COLUMN_NAME");
+          // An index column name starts with the column family and a colon.
+          column = column.substring(column.indexOf(':') + 1);
+          String typeName = rs.getString("TYPE_NAME");
+          int size = rs.getInt("COLUMN_SIZE");
+          Integer maxLength = rs.wasNull() ? null : size;
+          boolean nullable = rs.getInt("NULLABLE") != DatabaseMetaData.columnNoNulls;
+          int keySeq = rs.getShort("KEY_SEQ");
+          if (rs.wasNull()) {
+            keySeq = 0;
+          }
+          result.add(new CatalogColumn(column, typeName, maxLength, nullable, keySeq));
+        }
+      }
+      return result;
     }
 
     @Override

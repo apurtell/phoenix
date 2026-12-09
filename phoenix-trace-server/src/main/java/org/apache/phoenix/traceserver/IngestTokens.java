@@ -159,6 +159,14 @@ public final class IngestTokens {
   }
 
   /**
+   * Returns an empty set of tokens for a file. The method does not read the file. A reader uses it
+   * when the file does not exist, so a file that appears later always gets the trust check.
+   */
+  public static IngestTokens empty(Path file) {
+    return new IngestTokens(file, new ArrayList<>());
+  }
+
+  /**
    * Reads a token file. A file that does not exist gives an empty set of tokens.
    * @throws IOException if the file cannot be read or a line is not valid
    */
@@ -335,6 +343,41 @@ public final class IngestTokens {
     return false;
   }
 
+  /**
+   * Checks that the trace server can trust a token file before it reads the file. The file must not
+   * allow access by group or others, and its owner must be the user of this process or root.
+   * Otherwise a different user can read or change the tokens. The check follows a symbolic link, as
+   * the read does.
+   * @param owner       the owner of the file
+   * @param processUser the user that runs this process
+   * @throws UntrustedFileException if the file fails a check. The message names the file and the
+   *                                fix.
+   * @throws IOException            if the attributes of the file cannot be read
+   */
+  public static void checkTrusted(Path file, UserPrincipal owner, UserPrincipal processUser)
+    throws IOException {
+    if (isGroupOrOtherAccessible(file)) {
+      throw new UntrustedFileException("The ingest token file " + file
+        + " allows access by group or others. Set the mode to 0600.");
+    }
+    if (!owner.equals(processUser) && !isRootOwned(file, owner)) {
+      throw new UntrustedFileException("The ingest token file " + file + " has the owner "
+        + owner.getName() + ", but the trace server runs as " + processUser.getName());
+    }
+  }
+
+  /**
+   * Signals a token file that fails the owner or the permission check. A read error is a different
+   * failure, because it can go away without a change of the file.
+   */
+  public static final class UntrustedFileException extends IOException {
+    private static final long serialVersionUID = 1L;
+
+    UntrustedFileException(String message) {
+      super(message);
+    }
+  }
+
   /** Returns a new random token: 256 bits in base64url form with no padding, 43 characters. */
   public static String newToken(SecureRandom random) {
     byte[] bytes = new byte[TOKEN_BYTES];
@@ -406,20 +449,26 @@ public final class IngestTokens {
    * effective user of the process, and the token commands create their files as that user. The
    * method does not use the user.name system property, because a command line can set it.
    */
+  public static UserPrincipal processUser() throws IOException {
+    return currentCaller().user();
+  }
+
+  /** Returns the user that runs this process and whether that user is root. */
   static Caller currentCaller() throws IOException {
     Path probe = Files.createTempFile("phoenix-traceserver-", ".tmp");
     try {
       UserPrincipal user = Files.getOwner(probe, LinkOption.NOFOLLOW_LINKS);
-      return new Caller(user, isRootOwned(probe, user));
+      return new Caller(user, isRootOwned(probe, user, LinkOption.NOFOLLOW_LINKS));
     } finally {
       Files.deleteIfExists(probe);
     }
   }
 
   /** Returns true if root owns the file. The check uses the user id if the file system has it. */
-  private static boolean isRootOwned(Path path, UserPrincipal owner) throws IOException {
+  private static boolean isRootOwned(Path path, UserPrincipal owner, LinkOption... options)
+    throws IOException {
     try {
-      Object uid = Files.getAttribute(path, "unix:uid", LinkOption.NOFOLLOW_LINKS);
+      Object uid = Files.getAttribute(path, "unix:uid", options);
       if (uid instanceof Integer) {
         return (Integer) uid == 0;
       }
@@ -526,8 +575,8 @@ public final class IngestTokens {
     if (caller.isRoot()) {
       for (Path ancestor = dir.getParent(); ancestor != null; ancestor = ancestor.getParent()) {
         PosixFileAttributes above = posixAttributes(ancestor);
-        checkAncestor(ancestor, above.owner(), isRootOwned(ancestor, above.owner()),
-          above.permissions());
+        checkAncestor(ancestor, above.owner(),
+          isRootOwned(ancestor, above.owner(), LinkOption.NOFOLLOW_LINKS), above.permissions());
       }
     }
     return new Checked(attributes.fileKey(), owner);

@@ -100,4 +100,36 @@ limitations under the License.
     <Class name="org.apache.phoenix.schema.types.PProtobuf" />
     <BugPattern name="HE_INHERITS_EQUALS_USE_HASHCODE" />
   </Match>
+  <Match>
+    <!-- Enum fields hold lists that the constructor wraps as unmodifiable. The lists are never
+         changed after the enum loads. -->
+    <Or>
+      <Class name="org.apache.phoenix.traceserver.TraceSchema$Table" />
+      <Class name="org.apache.phoenix.traceserver.TraceSchema$Index" />
+      <Class name="org.apache.phoenix.traceserver.model.ServerStats$Snapshot" />
+    </Or>
+    <BugPattern name="EI_EXPOSE_REP" />
+  </Match>
+  <Match>
+    <!-- A span record owns its BSON documents. RawBsonDocument is read only, and a change throws
+         UnsupportedOperationException. A copy of each document on every read would cost memory on
+         the hot path of the writer. -->
+    <Class name="~org\.apache\.phoenix\.traceserver\.model\.SpanRecord(\$Builder)?" />
+    <Or>
+      <BugPattern name="EI_EXPOSE_REP" />
+      <BugPattern name="EI_EXPOSE_REP2" />
+    </Or>
+  </Match>
+  <Match>
+    <!-- A servlet container never serializes a servlet. The transient modifiers only keep the
+         non serializable fields out of the default serialization of HttpServlet. -->
+    <Class name="org.apache.phoenix.traceserver.api.ApiServlet" />
+    <BugPattern name="SE_TRANSIENT_FIELD_NOT_RESTORED" />
+  </Match>
+  <Match>
+    <!-- A wait on the stop latch is a sleep that ends early on a stop. The writer loop reads the
+         stop flag after each wait, so the result of the wait is not needed. -->
+    <Class name="org.apache.phoenix.traceserver.store.SpanWriter" />
+    <BugPattern name="RV_RETURN_VALUE_IGNORED" />
+  </Match>
 </FindBugsFilter>

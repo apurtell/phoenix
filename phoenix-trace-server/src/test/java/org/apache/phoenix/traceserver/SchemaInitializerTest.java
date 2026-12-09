@@ -43,6 +43,9 @@ public class SchemaInitializerTest {
     private final Map<String, int[]> objects = new HashMap<>();
     private final List<String> executed = new ArrayList<>();
     private final List<String> ttlReads = new ArrayList<>();
+    /** The columns of an object that differ from the columns that init creates, by name. */
+    private final Map<String, List<SchemaInitializer.CatalogColumn>> columns = new HashMap<>();
+    private final List<String> columnReads = new ArrayList<>();
 
     FakeCatalog(boolean namespaceMapped) {
       this.namespaceMapped = namespaceMapped;
@@ -68,6 +71,31 @@ public class SchemaInitializerTest {
     FakeCatalog without(String fullName) {
       objects.remove(fullName);
       return this;
+    }
+
+    /** Replaces one column of an object, or removes it if the column is null. */
+    FakeCatalog withColumn(String name, String columnName, SchemaInitializer.CatalogColumn column) {
+      List<SchemaInitializer.CatalogColumn> list = new ArrayList<>(defaultColumns(name));
+      if (columns.containsKey(name)) {
+        list = columns.get(name);
+      }
+      List<SchemaInitializer.CatalogColumn> result = new ArrayList<>();
+      for (SchemaInitializer.CatalogColumn c : list) {
+        if (!c.name().equals(columnName)) {
+          result.add(c);
+        } else if (column != null) {
+          result.add(column);
+        }
+      }
+      columns.put(name, result);
+      return this;
+    }
+
+    @Override
+    public List<SchemaInitializer.CatalogColumn> columns(String name) {
+      columnReads.add(name);
+      List<SchemaInitializer.CatalogColumn> list = columns.get(name);
+      return list != null ? list : defaultColumns(name);
     }
 
     @Override
@@ -96,6 +124,41 @@ public class SchemaInitializerTest {
     }
   }
 
+  /**
+   * Returns the columns that Phoenix gives for an object that init created. An indexed column that
+   * allows null values and has a fixed width gets the DECIMAL type in the index.
+   */
+  private static List<SchemaInitializer.CatalogColumn> defaultColumns(String name) {
+    List<SchemaInitializer.CatalogColumn> result = new ArrayList<>();
+    for (TraceSchema.Table table : TraceSchema.Table.values()) {
+      if (table.tableName().equals(name)) {
+        for (TraceSchema.Column c : table.columns()) {
+          result.add(new SchemaInitializer.CatalogColumn(c.name(), c.typeName(), c.maxLength(),
+            !c.isNotNull(), table.primaryKey().indexOf(c.name()) + 1));
+        }
+      }
+    }
+    for (TraceSchema.Index index : TraceSchema.Index.values()) {
+      if (index.indexName().equals(name)) {
+        List<String> all = new ArrayList<>(index.keyColumns());
+        all.addAll(index.includedColumns());
+        for (String column : all) {
+          TraceSchema.Column c = index.table().findColumn(column);
+          boolean changed = index.indexedColumns().contains(column) && !c.isNotNull()
+            && Arrays.asList("BIGINT", "TINYINT", "BOOLEAN").contains(c.typeName());
+          result.add(new SchemaInitializer.CatalogColumn(column, changed ? "DECIMAL" : c.typeName(),
+            changed ? null : c.maxLength(), true, index.keyColumns().indexOf(column) + 1));
+        }
+      }
+    }
+    return result;
+  }
+
+  private static SchemaInitializer.CatalogColumn column(String name, String type, Integer length,
+    boolean nullable, int keySeq) {
+    return new SchemaInitializer.CatalogColumn(name, type, length, nullable, keySeq);
+  }
+
   private static List<String> allNames() {
     List<String> names = new ArrayList<>();
     for (TraceSchema.Table table : TraceSchema.Table.values()) {
@@ -116,6 +179,103 @@ public class SchemaInitializerTest {
     assertTrue(result.ttlChanges().isEmpty());
     assertFalse(result.isNoOp());
     assertTrue(catalog.ttlReads.isEmpty());
+  }
+
+  @Test
+  public void testMissingListsAbsentObjectsAndChangesNothing() throws SQLException {
+    FakeCatalog empty = new FakeCatalog(false);
+    assertEquals(allNames(), new SchemaInitializer(empty).missing());
+    FakeCatalog all = new FakeCatalog(false).withAll(RETENTION);
+    assertTrue(new SchemaInitializer(all).missing().isEmpty());
+    String spans = TraceSchema.Table.SPANS.fullName();
+    String byId = TraceSchema.Index.TRACES_BY_ID.fullName();
+    all.without(spans).without(byId);
+    assertEquals(Arrays.asList(spans, byId), new SchemaInitializer(all).missing());
+    assertTrue(empty.executed.isEmpty());
+    assertTrue(all.executed.isEmpty());
+    assertTrue(all.ttlReads.isEmpty());
+  }
+
+  @Test
+  public void testCheckAcceptsTheSchemaOfInit() throws SQLException {
+    FakeCatalog catalog = new FakeCatalog(false).withAll(RETENTION);
+    SchemaInitializer.Check check = new SchemaInitializer(catalog).check();
+    assertTrue(check.wrongColumns().toString(), check.isValid());
+    assertEquals("", check.message());
+    // Each table and each index is read once.
+    assertEquals(allNames().size(), catalog.columnReads.size());
+    assertTrue(catalog.executed.isEmpty());
+    assertTrue(catalog.ttlReads.isEmpty());
+  }
+
+  @Test
+  public void testCheckNamesEachWrongColumn() throws SQLException {
+    String spans = TraceSchema.Spans.TABLE;
+    String traces = TraceSchema.Traces.TABLE;
+    String byUser = TraceSchema.Traces.BY_USER_INDEX;
+    String byId = TraceSchema.Traces.BY_ID_INDEX;
+    FakeCatalog catalog = new FakeCatalog(false).withAll(RETENTION)
+      .withColumn(spans, TraceSchema.Spans.ATTRS, null)
+      .withColumn(spans, TraceSchema.Spans.KIND, column("KIND", "VARCHAR", null, true, 0))
+      .withColumn(spans, TraceSchema.Spans.TRACE_ID, column("TRACE_ID", "BINARY", 16, true, 1))
+      .withColumn(spans, TraceSchema.Spans.SPAN_ID, column("SPAN_ID", "BINARY", 16, false, 2))
+      .withColumn(traces, TraceSchema.Traces.START_NS, column("START_NS", "BIGINT", null, false, 2))
+      .withColumn(traces, TraceSchema.Traces.TRACE_ID, column("TRACE_ID", "BINARY", 16, false, 1))
+      .withColumn(traces, TraceSchema.Traces.ERROR, column("ERROR", "BOOLEAN", null, false, 0))
+      .withColumn(TraceSchema.Ops.TABLE, TraceSchema.Ops.COUNT,
+        column("COUNT", "BIGINT", null, true, 5))
+      .withColumn(TraceSchema.Deleted.TABLE, TraceSchema.Deleted.TRACE_ID,
+        column("TRACE_ID", "BINARY", 16, false, 0))
+      .withColumn(byUser, TraceSchema.Traces.SESSION_ID, null)
+      .withColumn(byId, TraceSchema.Traces.TRACE_ID, column("TRACE_ID", "VARBINARY", null, true, 1))
+      .withColumn(byId, TraceSchema.Traces.PHOENIX_USER,
+        column("PHOENIX_USER", "VARCHAR", null, true, 3));
+    SchemaInitializer.Check check = new SchemaInitializer(catalog).check();
+    assertFalse(check.isValid());
+    assertTrue(check.missing().isEmpty());
+    assertEquals(
+      Arrays.asList("PHOENIX_TRACE.SPANS.TRACE_ID allows null values, but it must be NOT NULL",
+        "PHOENIX_TRACE.SPANS.SPAN_ID has the type BINARY(16), but it must have the type BINARY(8)",
+        "PHOENIX_TRACE.SPANS.KIND has the type VARCHAR, but it must have the type TINYINT",
+        "PHOENIX_TRACE.SPANS.ATTRS does not exist",
+        "PHOENIX_TRACE.TRACES.START_NS is key column 2, but it must be key column 1",
+        "PHOENIX_TRACE.TRACES.TRACE_ID is key column 1, but it must be key column 2",
+        "PHOENIX_TRACE.TRACES.ERROR is NOT NULL, but it must allow null values",
+        "PHOENIX_TRACE.TRACES_BY_USER.SESSION_ID does not exist",
+        "PHOENIX_TRACE.TRACES_BY_ID.TRACE_ID has the type VARBINARY, but it must have the type"
+          + " BINARY(16)",
+        "PHOENIX_TRACE.TRACES_BY_ID.PHOENIX_USER is in the primary key, but it must not be",
+        "PHOENIX_TRACE.DELETED.TRACE_ID is not in the primary key, but it must be key column 1",
+        "PHOENIX_TRACE.OPS.COUNT is in the primary key, but it must not be"),
+      check.wrongColumns());
+    String message = check.message();
+    assertTrue(message, message.contains("PHOENIX_TRACE.SPANS.ATTRS does not exist"));
+    assertTrue(message, message.contains("Drop the trace tables"));
+    assertTrue(message, message.contains("'traceserver.py init' again"));
+    assertFalse(message, message.contains("not complete"));
+    assertTrue(catalog.executed.isEmpty());
+  }
+
+  @Test
+  public void testCheckListsMissingObjectsAndSkipsTheirColumns() throws SQLException {
+    String spans = TraceSchema.Table.SPANS.fullName();
+    FakeCatalog catalog = new FakeCatalog(false).withAll(RETENTION).without(spans)
+      .withColumn(TraceSchema.Ops.TABLE, TraceSchema.Ops.HIST, null);
+    SchemaInitializer.Check check = new SchemaInitializer(catalog).check();
+    assertEquals(Collections.singletonList(spans), check.missing());
+    assertEquals(Collections.singletonList("PHOENIX_TRACE.OPS.HIST does not exist"),
+      check.wrongColumns());
+    assertFalse(catalog.columnReads.contains(TraceSchema.Spans.TABLE));
+    String message = check.message();
+    assertTrue(message, message.startsWith("The trace schema is not complete. These objects do not"
+      + " exist: " + spans + ". Run 'traceserver.py init' first. "));
+    assertTrue(message, message.contains("PHOENIX_TRACE.OPS.HIST does not exist"));
+    try {
+      check.missing().add("X");
+      fail("The missing list must not change");
+    } catch (UnsupportedOperationException e) {
+      // expected
+    }
   }
 
   @Test

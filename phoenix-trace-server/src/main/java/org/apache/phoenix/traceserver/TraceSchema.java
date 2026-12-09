@@ -18,6 +18,7 @@
 package org.apache.phoenix.traceserver;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
@@ -28,6 +29,9 @@ import java.util.List;
  * All DDL uses IF NOT EXISTS. DDL takes no bind parameters, so each TTL is a literal number of
  * seconds. The indexes have INCLUDE columns, so they cover the trace server queries and the
  * optimizer selects them. The indexes get the TTL of their table.
+ * <p>
+ * The column definitions here are the only source of the DDL and of the startup schema check. Thus
+ * the check always expects the columns that {@code init} creates.
  */
 public final class TraceSchema {
 
@@ -100,13 +104,24 @@ public final class TraceSchema {
     }
   }
 
-  /** Per-minute rollups of call counts, error counts and latency histograms. */
+  /**
+   * Per-minute rollups of call counts, error counts and latency histograms. Each trace server
+   * writes only its own rows, so many servers can share the table. A reader adds the rows of all
+   * servers.
+   * <p>
+   * Each server keeps at most 1000 service and operation keys per minute. The cap applies to each
+   * server alone, so a minute can hold up to 1000 keys from each server. The API adds the rows of
+   * all servers for each key.
+   */
   public static final class Ops {
     public static final String TABLE = "OPS";
     public static final String FULL_NAME = SCHEMA + "." + TABLE;
+    /** The start of the minute, in milliseconds since the epoch. */
     public static final String MINUTE = "MINUTE";
     public static final String SERVICE = "SERVICE";
     public static final String NAME = "NAME";
+    /** The id of the trace server that writes the row. */
+    public static final String SERVER = "SERVER";
     public static final String COUNT = "COUNT";
     public static final String ERRORS = "ERRORS";
     public static final String HIST = "HIST";
@@ -123,19 +138,122 @@ public final class TraceSchema {
     FIXED
   }
 
+  /** A column of a trace table, as the DDL declares it. */
+  public static final class Column {
+    private final String name;
+    private final String typeName;
+    private final Integer maxLength;
+    private final boolean notNull;
+
+    Column(String name, String typeName, Integer maxLength, boolean notNull) {
+      this.name = name;
+      this.typeName = typeName;
+      this.maxLength = maxLength;
+      this.notNull = notNull;
+    }
+
+    public String name() {
+      return name;
+    }
+
+    /** Returns the SQL type name without the length, for example BINARY or VARCHAR. */
+    public String typeName() {
+      return typeName;
+    }
+
+    /** Returns the fixed length of a BINARY column, or null for a type with no length. */
+    public Integer maxLength() {
+      return maxLength;
+    }
+
+    /** Returns the type as the DDL gives it, for example BINARY(16). */
+    public String type() {
+      return maxLength == null ? typeName : typeName + "(" + maxLength + ")";
+    }
+
+    public boolean isNotNull() {
+      return notNull;
+    }
+
+    String ddl() {
+      return name + " " + type() + (notNull ? " NOT NULL" : "");
+    }
+  }
+
+  private static Column column(String name, String typeName) {
+    return new Column(name, typeName, null, false);
+  }
+
+  private static Column binary(String name, int length, boolean notNull) {
+    return new Column(name, "BINARY", length, notNull);
+  }
+
+  private static Column notNull(String name, String typeName) {
+    return new Column(name, typeName, null, true);
+  }
+
+  /** Returns a key part of a DDL: the column name, with DESC for a descending part. */
+  private static String desc(String name) {
+    return name + " DESC";
+  }
+
+  /** Returns the column name of a key part of a DDL. */
+  private static String keyName(String part) {
+    int space = part.indexOf(' ');
+    return space < 0 ? part : part.substring(0, space);
+  }
+
+  private static List<String> keyNames(List<String> parts) {
+    List<String> names = new ArrayList<>(parts.size());
+    for (String part : parts) {
+      names.add(keyName(part));
+    }
+    return Collections.unmodifiableList(names);
+  }
+
   /** A trace table, in the order of creation. */
   public enum Table {
-    SPANS(Spans.TABLE, TtlPolicy.RETENTION),
-    TRACES(Traces.TABLE, TtlPolicy.RETENTION),
-    DELETED(Deleted.TABLE, TtlPolicy.FIXED),
-    OPS(Ops.TABLE, TtlPolicy.RETENTION);
+    SPANS(Spans.TABLE, TtlPolicy.RETENTION, "",
+      Arrays.asList(binary(Spans.TRACE_ID, 16, true), binary(Spans.SPAN_ID, 8, true),
+        binary(Spans.PARENT_ID, 8, false), column(Spans.SERVICE, "VARCHAR"),
+        column(Spans.NAME, "VARCHAR"), column(Spans.KIND, "TINYINT"),
+        column(Spans.START_NS, "BIGINT"), column(Spans.DURATION_NS, "BIGINT"),
+        column(Spans.STATUS, "TINYINT"), column(Spans.STATUS_MSG, "VARCHAR"),
+        column(Spans.ATTRS, "JSON"), column(Spans.RESOURCE, "JSON"), column(Spans.EVENTS, "JSON"),
+        column(Spans.INGEST_PRINCIPAL, "VARCHAR")),
+      Arrays.asList(Spans.TRACE_ID, Spans.SPAN_ID)),
+    TRACES(Traces.TABLE, TtlPolicy.RETENTION, "SALT_BUCKETS = " + TRACES_SALT_BUCKETS + ", ",
+      Arrays.asList(notNull(Traces.START_NS, "BIGINT"), binary(Traces.TRACE_ID, 16, true),
+        column(Traces.SERVICE, "VARCHAR"), column(Traces.ROOT_NAME, "VARCHAR"),
+        column(Traces.DURATION_NS, "BIGINT"), column(Traces.ERROR, "BOOLEAN"),
+        column(Traces.PHOENIX_USER, "VARCHAR"), column(Traces.TENANT_ID, "VARCHAR"),
+        column(Traces.SESSION_ID, "BIGINT")),
+      Arrays.asList(desc(Traces.START_NS), Traces.TRACE_ID)),
+    DELETED(Deleted.TABLE, TtlPolicy.FIXED, "",
+      Arrays.asList(binary(Deleted.TRACE_ID, 16, true), column(Deleted.DELETED_BY, "VARCHAR"),
+        column(Deleted.DELETED_NS, "BIGINT")),
+      Arrays.asList(Deleted.TRACE_ID)),
+    OPS(Ops.TABLE, TtlPolicy.RETENTION, "",
+      Arrays.asList(notNull(Ops.MINUTE, "BIGINT"), notNull(Ops.SERVICE, "VARCHAR"),
+        notNull(Ops.NAME, "VARCHAR"), notNull(Ops.SERVER, "VARCHAR"), column(Ops.COUNT, "BIGINT"),
+        column(Ops.ERRORS, "BIGINT"), column(Ops.HIST, "VARBINARY")),
+      Arrays.asList(desc(Ops.MINUTE), Ops.SERVICE, Ops.NAME, Ops.SERVER));
 
     private final String tableName;
     private final TtlPolicy ttlPolicy;
+    /** The table options before the TTL. Each option ends with a comma and a space. */
+    private final String options;
+    private final List<Column> columns;
+    /** The parts of the primary key as the DDL gives them, in key order. */
+    private final List<String> keyParts;
 
-    Table(String tableName, TtlPolicy ttlPolicy) {
+    Table(String tableName, TtlPolicy ttlPolicy, String options, List<Column> columns,
+      List<String> keyParts) {
       this.tableName = tableName;
       this.ttlPolicy = ttlPolicy;
+      this.options = options;
+      this.columns = Collections.unmodifiableList(columns);
+      this.keyParts = Collections.unmodifiableList(keyParts);
     }
 
     public String tableName() {
@@ -150,6 +268,26 @@ public final class TraceSchema {
       return ttlPolicy;
     }
 
+    /** Returns the columns in the order of the DDL. */
+    public List<Column> columns() {
+      return columns;
+    }
+
+    /** Returns the column with this name, or null if the table has no such column. */
+    public Column findColumn(String name) {
+      for (Column c : columns) {
+        if (c.name().equals(name)) {
+          return c;
+        }
+      }
+      return null;
+    }
+
+    /** Returns the names of the primary key columns, in key order. */
+    public List<String> primaryKey() {
+      return keyNames(keyParts);
+    }
+
     /** Returns the TTL in seconds that this table must have for the given retention. */
     public int ttlSeconds(int retentionSeconds) {
       return ttlPolicy == TtlPolicy.FIXED ? DELETED_TTL_SECONDS : retentionSeconds;
@@ -157,19 +295,13 @@ public final class TraceSchema {
 
     /** Returns the CREATE TABLE statement for the given retention. */
     public String createDdl(int retentionSeconds) {
-      int ttl = ttlSeconds(retentionSeconds);
-      switch (this) {
-        case SPANS:
-          return createSpansTable(ttl);
-        case TRACES:
-          return createTracesTable(ttl);
-        case DELETED:
-          return createDeletedTable();
-        case OPS:
-          return createOpsTable(ttl);
-        default:
-          throw new IllegalStateException("Unknown table " + this);
+      List<String> definitions = new ArrayList<>(columns.size());
+      for (Column c : columns) {
+        definitions.add(c.ddl());
       }
+      return "CREATE TABLE IF NOT EXISTS " + fullName() + " (" + String.join(", ", definitions)
+        + ", CONSTRAINT PK PRIMARY KEY (" + String.join(", ", keyParts) + ")) " + options + "TTL = "
+        + ttlSeconds(retentionSeconds);
     }
 
     /** Returns the indexes of this table, in the order of creation. */
@@ -186,25 +318,27 @@ public final class TraceSchema {
 
   /** A secondary index on a trace table. */
   public enum Index {
-    TRACES_BY_SESSION(Traces.BY_SESSION_INDEX, Table.TRACES,
-      "(" + Traces.SESSION_ID + ") INCLUDE (" + Traces.SERVICE + ", " + Traces.ROOT_NAME + ", "
-        + Traces.DURATION_NS + ", " + Traces.ERROR + ", " + Traces.PHOENIX_USER + ", "
-        + Traces.TENANT_ID + ")"),
+    TRACES_BY_SESSION(Traces.BY_SESSION_INDEX, Table.TRACES, Arrays.asList(Traces.SESSION_ID),
+      Arrays.asList(Traces.SERVICE, Traces.ROOT_NAME, Traces.DURATION_NS, Traces.ERROR,
+        Traces.PHOENIX_USER, Traces.TENANT_ID)),
     TRACES_BY_USER(Traces.BY_USER_INDEX, Table.TRACES,
-      "(" + Traces.PHOENIX_USER + ", " + Traces.START_NS + " DESC) INCLUDE (" + Traces.SERVICE
-        + ", " + Traces.ROOT_NAME + ", " + Traces.DURATION_NS + ", " + Traces.ERROR + ", "
-        + Traces.TENANT_ID + ", " + Traces.SESSION_ID + ")"),
-    TRACES_BY_ID(Traces.BY_ID_INDEX, Table.TRACES,
-      "(" + Traces.TRACE_ID + ") INCLUDE (" + Traces.PHOENIX_USER + ")");
+      Arrays.asList(Traces.PHOENIX_USER, desc(Traces.START_NS)),
+      Arrays.asList(Traces.SERVICE, Traces.ROOT_NAME, Traces.DURATION_NS, Traces.ERROR,
+        Traces.TENANT_ID, Traces.SESSION_ID)),
+    TRACES_BY_ID(Traces.BY_ID_INDEX, Table.TRACES, Arrays.asList(Traces.TRACE_ID),
+      Arrays.asList(Traces.PHOENIX_USER));
 
     private final String indexName;
     private final Table table;
-    private final String columns;
+    /** The indexed columns as the DDL gives them, in key order. */
+    private final List<String> keyParts;
+    private final List<String> included;
 
-    Index(String indexName, Table table, String columns) {
+    Index(String indexName, Table table, List<String> keyParts, List<String> included) {
       this.indexName = indexName;
       this.table = table;
-      this.columns = columns;
+      this.keyParts = Collections.unmodifiableList(keyParts);
+      this.included = Collections.unmodifiableList(included);
     }
 
     public String indexName() {
@@ -219,9 +353,34 @@ public final class TraceSchema {
       return table;
     }
 
+    /** Returns the names of the indexed columns, in key order. */
+    public List<String> indexedColumns() {
+      return keyNames(keyParts);
+    }
+
+    /** Returns the names of the INCLUDE columns. */
+    public List<String> includedColumns() {
+      return included;
+    }
+
+    /**
+     * Returns the names of the row key columns of the index, in key order. Phoenix puts the indexed
+     * columns first, and then the primary key columns of the table that are not indexed.
+     */
+    public List<String> keyColumns() {
+      List<String> result = new ArrayList<>(indexedColumns());
+      for (String name : table.primaryKey()) {
+        if (!result.contains(name)) {
+          result.add(name);
+        }
+      }
+      return Collections.unmodifiableList(result);
+    }
+
     /** Returns the CREATE INDEX statement. The index gets the TTL of its table. */
     public String createDdl() {
-      return "CREATE INDEX IF NOT EXISTS " + indexName + " ON " + table.fullName() + " " + columns;
+      return "CREATE INDEX IF NOT EXISTS " + indexName + " ON " + table.fullName() + " ("
+        + String.join(", ", keyParts) + ") INCLUDE (" + String.join(", ", included) + ")";
     }
   }
 
@@ -236,39 +395,19 @@ public final class TraceSchema {
   }
 
   public static String createSpansTable(int ttlSeconds) {
-    return "CREATE TABLE IF NOT EXISTS " + Spans.FULL_NAME + " (" + Spans.TRACE_ID
-      + " BINARY(16) NOT NULL, " + Spans.SPAN_ID + " BINARY(8) NOT NULL, " + Spans.PARENT_ID
-      + " BINARY(8), " + Spans.SERVICE + " VARCHAR, " + Spans.NAME + " VARCHAR, " + Spans.KIND
-      + " TINYINT, " + Spans.START_NS + " BIGINT, " + Spans.DURATION_NS + " BIGINT, " + Spans.STATUS
-      + " TINYINT, " + Spans.STATUS_MSG + " VARCHAR, " + Spans.ATTRS + " JSON, " + Spans.RESOURCE
-      + " JSON, " + Spans.EVENTS + " JSON, " + Spans.INGEST_PRINCIPAL
-      + " VARCHAR, CONSTRAINT PK PRIMARY KEY (" + Spans.TRACE_ID + ", " + Spans.SPAN_ID
-      + ")) TTL = " + ttlSeconds;
+    return Table.SPANS.createDdl(ttlSeconds);
   }
 
   public static String createTracesTable(int ttlSeconds) {
-    return "CREATE TABLE IF NOT EXISTS " + Traces.FULL_NAME + " (" + Traces.START_NS
-      + " BIGINT NOT NULL, " + Traces.TRACE_ID + " BINARY(16) NOT NULL, " + Traces.SERVICE
-      + " VARCHAR, " + Traces.ROOT_NAME + " VARCHAR, " + Traces.DURATION_NS + " BIGINT, "
-      + Traces.ERROR + " BOOLEAN, " + Traces.PHOENIX_USER + " VARCHAR, " + Traces.TENANT_ID
-      + " VARCHAR, " + Traces.SESSION_ID + " BIGINT, CONSTRAINT PK PRIMARY KEY (" + Traces.START_NS
-      + " DESC, " + Traces.TRACE_ID + ")) SALT_BUCKETS = " + TRACES_SALT_BUCKETS + ", TTL = "
-      + ttlSeconds;
+    return Table.TRACES.createDdl(ttlSeconds);
   }
 
   public static String createDeletedTable() {
-    return "CREATE TABLE IF NOT EXISTS " + Deleted.FULL_NAME + " (" + Deleted.TRACE_ID
-      + " BINARY(16) NOT NULL, " + Deleted.DELETED_BY + " VARCHAR, " + Deleted.DELETED_NS
-      + " BIGINT, CONSTRAINT PK PRIMARY KEY (" + Deleted.TRACE_ID + ")) TTL = "
-      + DELETED_TTL_SECONDS;
+    return Table.DELETED.createDdl(DELETED_TTL_SECONDS);
   }
 
   public static String createOpsTable(int ttlSeconds) {
-    return "CREATE TABLE IF NOT EXISTS " + Ops.FULL_NAME + " (" + Ops.MINUTE + " BIGINT NOT NULL, "
-      + Ops.SERVICE + " VARCHAR NOT NULL, " + Ops.NAME + " VARCHAR NOT NULL, " + Ops.COUNT
-      + " BIGINT, " + Ops.ERRORS + " BIGINT, " + Ops.HIST
-      + " VARBINARY, CONSTRAINT PK PRIMARY KEY (" + Ops.MINUTE + " DESC, " + Ops.SERVICE + ", "
-      + Ops.NAME + ")) TTL = " + ttlSeconds;
+    return Table.OPS.createDdl(ttlSeconds);
   }
 
   /** Returns the statement that sets the TTL of a table. Phoenix applies it to the indexes too. */

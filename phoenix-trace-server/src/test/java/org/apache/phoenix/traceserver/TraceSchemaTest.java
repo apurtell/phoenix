@@ -68,8 +68,9 @@ public class TraceSchemaTest {
   public void testOpsDdl() {
     assertEquals(
       "CREATE TABLE IF NOT EXISTS PHOENIX_TRACE.OPS (MINUTE BIGINT NOT NULL, "
-        + "SERVICE VARCHAR NOT NULL, NAME VARCHAR NOT NULL, COUNT BIGINT, ERRORS BIGINT, "
-        + "HIST VARBINARY, CONSTRAINT PK PRIMARY KEY (MINUTE DESC, SERVICE, NAME)) TTL = 3600",
+        + "SERVICE VARCHAR NOT NULL, NAME VARCHAR NOT NULL, SERVER VARCHAR NOT NULL, "
+        + "COUNT BIGINT, ERRORS BIGINT, HIST VARBINARY, "
+        + "CONSTRAINT PK PRIMARY KEY (MINUTE DESC, SERVICE, NAME, SERVER)) TTL = 3600",
       TraceSchema.createOpsTable(3600));
   }
 
@@ -93,6 +94,39 @@ public class TraceSchemaTest {
     assertTrue(TraceSchema.Table.SPANS.indexes().isEmpty());
     assertTrue(TraceSchema.Table.DELETED.indexes().isEmpty());
     assertTrue(TraceSchema.Table.OPS.indexes().isEmpty());
+  }
+
+  @Test
+  public void testColumnModel() {
+    TraceSchema.Table traces = TraceSchema.Table.TRACES;
+    assertEquals(Arrays.asList("START_NS", "TRACE_ID"), traces.primaryKey());
+    TraceSchema.Column traceId = traces.findColumn("TRACE_ID");
+    assertEquals("BINARY(16)", traceId.type());
+    assertEquals("BINARY", traceId.typeName());
+    assertEquals(Integer.valueOf(16), traceId.maxLength());
+    assertTrue(traceId.isNotNull());
+    assertEquals("VARCHAR", traces.findColumn("SERVICE").type());
+    assertFalse(traces.findColumn("SERVICE").isNotNull());
+    assertEquals(null, traces.findColumn("NO_SUCH_COLUMN"));
+    assertEquals(9, traces.columns().size());
+    assertEquals(Arrays.asList("MINUTE", "SERVICE", "NAME", "SERVER"),
+      TraceSchema.Table.OPS.primaryKey());
+    // An index key holds the indexed columns, then the table key columns that are not indexed.
+    assertEquals(Arrays.asList("TRACE_ID", "START_NS"),
+      TraceSchema.Index.TRACES_BY_ID.keyColumns());
+    assertEquals(Arrays.asList("PHOENIX_USER", "START_NS"),
+      TraceSchema.Index.TRACES_BY_USER.indexedColumns());
+    assertEquals(Arrays.asList("PHOENIX_USER", "START_NS", "TRACE_ID"),
+      TraceSchema.Index.TRACES_BY_USER.keyColumns());
+    assertEquals(Arrays.asList("PHOENIX_USER"), TraceSchema.Index.TRACES_BY_ID.includedColumns());
+    for (TraceSchema.Index index : TraceSchema.Index.values()) {
+      for (String name : index.includedColumns()) {
+        assertTrue(name, index.table().findColumn(name) != null);
+      }
+      for (String name : index.keyColumns()) {
+        assertTrue(name, index.table().findColumn(name) != null);
+      }
+    }
   }
 
   @Test
