@@ -132,19 +132,25 @@ public class ParallelIterators extends BaseResultIterators {
           @Override
           public PeekingResultIterator call() throws Exception {
             long startTime = EnvironmentEdgeManager.currentTimeMillis();
-            PeekingResultIterator iterator = iteratorFactory.newIterator(context, tableResultItr,
-              scan, physicalTableName, ParallelIterators.this.plan);
-            if (initFirstScanOnly) {
-              if (
-                (!isReverse && scanLocation.isFirstScan())
-                  || (isReverse && scanLocation.isLastScan())
-              ) {
-                // Fill the scanner's cache. This helps reduce latency since we are parallelizing
-                // the I/O needed.
+            PeekingResultIterator iterator = null;
+            try {
+              iterator = iteratorFactory.newIterator(context, tableResultItr, scan,
+                physicalTableName, ParallelIterators.this.plan);
+              if (initFirstScanOnly) {
+                if (
+                  !isReverse && scanLocation.isFirstScan() || isReverse && scanLocation.isLastScan()
+                ) {
+                  // Fill the scanner's cache. This helps reduce latency since we are
+                  // parallelizing the I/O needed.
+                  iterator.peek();
+                }
+              } else {
                 iterator.peek();
               }
-            } else {
-              iterator.peek();
+            } catch (Throwable t) {
+              // The task owns its scanner until it adds the iterator to allIterators.
+              closeAfterFailure(t, iterator, tableResultItr);
+              throw t;
             }
 
             if (LOGGER.isDebugEnabled()) {

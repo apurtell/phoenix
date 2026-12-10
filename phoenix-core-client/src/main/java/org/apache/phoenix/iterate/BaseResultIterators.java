@@ -1756,6 +1756,26 @@ public abstract class BaseResultIterators extends ExplainTable implements Result
     }
   }
 
+  /**
+   * Closes the iterators of a scan that failed before it gave its iterator to the caller. No one
+   * else closes them, and the lease renewal thread keeps an open scanner alive. A close failure
+   * becomes a suppressed exception of the cause.
+   */
+  static void closeAfterFailure(Throwable cause, ResultIterator... iterators) {
+    for (ResultIterator iterator : iterators) {
+      if (iterator == null) {
+        continue;
+      }
+      try {
+        iterator.close();
+      } catch (Throwable e) {
+        if (e != cause) {
+          cause.addSuppressed(e);
+        }
+      }
+    }
+  }
+
   private void addIterator(List<PeekingResultIterator> parentIterators,
     List<PeekingResultIterator> childIterators) throws SQLException {
     if (!childIterators.isEmpty()) {

@@ -190,11 +190,17 @@ public class SerialIterators extends BaseResultIterators {
           currentScan, connection.getLogLevel(), connection.isScanMetricsByRegionEnabled());
         TableResultIterator itr = new TableResultIterator(mutationState, currentScan,
           scanMetricsHolder, renewLeaseThreshold, plan, scanGrouper, caches, maxQueryEndTime);
-        PeekingResultIterator peekingItr =
-          iteratorFactory.newIterator(context, itr, currentScan, tableName, plan);
+        PeekingResultIterator peekingItr = null;
         Tuple tuple;
         long startTime = EnvironmentEdgeManager.currentTimeMillis();
-        tuple = peekingItr.peek();
+        try {
+          peekingItr = iteratorFactory.newIterator(context, itr, currentScan, tableName, plan);
+          tuple = peekingItr.peek();
+        } catch (Throwable t) {
+          // No one else closes the scanner of a scan that fails before it returns.
+          closeAfterFailure(t, peekingItr, itr);
+          throw t;
+        }
         if (LOGGER.isDebugEnabled()) {
           LOGGER.debug(LogUtil.addCustomAnnotations(
             "Id: " + scanId + ", Time: " + (EnvironmentEdgeManager.currentTimeMillis() - startTime)
