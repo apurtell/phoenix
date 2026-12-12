@@ -155,6 +155,18 @@
       <artifactId>opentelemetry-api</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- The cluster tracing test installs an SDK with the context propagators and the phoenix
+         sampler. -->
+    <dependency>
+      <groupId>io.opentelemetry</groupId>
+      <artifactId>opentelemetry-context</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.phoenix</groupId>
+      <artifactId>phoenix-tracing-sampler</artifactId>
+      <scope>test</scope>
+    </dependency>
     <!-- Tests decode the request bytes of the real OTLP exporter. -->
     <dependency>
       <groupId>io.opentelemetry</groupId>
