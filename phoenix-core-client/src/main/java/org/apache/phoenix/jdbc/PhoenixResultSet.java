@@ -22,6 +22,8 @@ import static org.apache.phoenix.query.QueryServices.WILDCARD_QUERY_DYNAMIC_COLS
 import static org.apache.phoenix.query.QueryServicesOptions.DEFAULT_WILDCARD_QUERY_DYNAMIC_COLS_ATTRIB;
 
 import com.google.protobuf.InvalidProtocolBufferException;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import java.io.InputStream;
 import java.io.Reader;
 import java.math.BigDecimal;
@@ -49,6 +51,7 @@ import java.util.Calendar;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.hadoop.hbase.Cell;
 import org.apache.hadoop.hbase.CellUtil;
@@ -95,6 +98,7 @@ import org.apache.phoenix.schema.types.PUnsignedTimestamp;
 import org.apache.phoenix.schema.types.PVarbinary;
 import org.apache.phoenix.schema.types.PVarbinaryEncoded;
 import org.apache.phoenix.schema.types.PVarchar;
+import org.apache.phoenix.trace.PhoenixTracing;
 import org.apache.phoenix.util.DateUtil;
 import org.apache.phoenix.util.SQLCloseable;
 import org.apache.phoenix.util.SchemaUtil;
@@ -125,6 +129,8 @@ public class PhoenixResultSet implements PhoenixMonitoredResultSet, SQLCloseable
   private final static BigDecimal BIG_DECIMAL_FALSE = BigDecimal.valueOf(0);
   private final static Integer INTEGER_FALSE = Integer.valueOf(0);
   private final static Tuple BEFORE_FIRST = ResultTuple.EMPTY_TUPLE;
+  // Marks a result set whose query root span has ended. A valid root span is never this instance.
+  private static final Span ENDED_TRACE_SPAN = Span.getInvalid();
 
   private final ResultIterator scanner;
   private final RowProjector rowProjector;
@@ -146,11 +152,14 @@ public class PhoenixResultSet implements PhoenixMonitoredResultSet, SQLCloseable
 
   private QueryLogger queryLogger;
 
-  private Long count = 0L;
+  private long count = 0L;
 
   private Object exception;
   private long queryTime;
   private final Calendar localCalendar;
+  // The root span of the query. The result set owns the span after the statement returns. The
+  // span is current while the result set fetches rows. The result set ends the span on close.
+  private final AtomicReference<Span> traceSpan = new AtomicReference<>();
 
   public PhoenixResultSet(ResultIterator resultIterator, RowProjector rowProjector,
     StatementContext ctx) throws SQLException {
@@ -207,6 +216,52 @@ public class PhoenixResultSet implements PhoenixMonitoredResultSet, SQLCloseable
     if (isClosed) {
       return;
     }
+    Span span = takeTraceSpan();
+    if (span == null) {
+      closeResultSet();
+      return;
+    }
+    // Scanner close can make RPCs, so they join the query trace.
+    try (Scope ignored = span.makeCurrent()) {
+      closeResultSet();
+    } catch (Throwable t) {
+      PhoenixTracing.setError(span, t);
+      throw t;
+    } finally {
+      span.end();
+    }
+  }
+
+  /**
+   * Give the root span of the query to this result set. The result set ends the span when it
+   * closes. If the result set is already closed, the span ends at once. A span that is not valid
+   * does nothing, so the result set does not keep it.
+   */
+  void setTraceSpan(Span span) {
+    if (span == null || !span.getSpanContext().isValid()) {
+      return;
+    }
+    if (!traceSpan.compareAndSet(null, span)) {
+      span.end();
+    }
+  }
+
+  /** Returns the root span of the query while it is open, or {@code null}. */
+  private Span activeTraceSpan() {
+    Span span = traceSpan.get();
+    return span == ENDED_TRACE_SPAN ? null : span;
+  }
+
+  /**
+   * Take ownership of the root span of the query. Only one caller gets the span, so the span ends
+   * once even when two threads close the result set.
+   */
+  private Span takeTraceSpan() {
+    Span span = traceSpan.getAndSet(ENDED_TRACE_SPAN);
+    return span == ENDED_TRACE_SPAN ? null : span;
+  }
+
+  private void closeResultSet() throws SQLException {
     try {
       if (scanner != null) {
         scanner.close();
@@ -874,6 +929,21 @@ public class PhoenixResultSet implements PhoenixMonitoredResultSet, SQLCloseable
 
   @Override
   public boolean next() throws SQLException {
+    Span span = activeTraceSpan();
+    if (span == null) {
+      return nextRow();
+    }
+    // Scans start on the first fetch and capture the current context, so the query root must be
+    // current here. The scope opens and closes on the calling thread.
+    try (Scope ignored = span.makeCurrent()) {
+      return nextRow();
+    } catch (Throwable t) {
+      PhoenixTracing.setError(span, t);
+      throw t;
+    }
+  }
+
+  private boolean nextRow() throws SQLException {
     checkOpen();
     try {
       if (!firstRecordRead) {
@@ -919,9 +989,7 @@ public class PhoenixResultSet implements PhoenixMonitoredResultSet, SQLCloseable
             readMetricsQueue.getScanMetricsHolderList().toString());
           readMetricsQueue.getScanMetricsHolderList().clear();
         }
-        if (queryLogger != null) {
-          queryLogger.sync(getReadMetrics(), getOverAllRequestReadMetrics());
-        }
+        queryLogger.sync(getReadMetrics(), getOverAllRequestReadMetrics());
       }
       if (currentRow == null) {
         overAllQueryMetrics.endQuery();

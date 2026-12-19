@@ -246,7 +246,7 @@ public class PagingRegionScanner extends BaseRegionScanner {
       ) {
         return false;
       }
-      delegate = region.getScanner(scan);
+      delegate = openReplacementScanner(region, scan);
       scan.setAttribute(QueryServices.PHOENIX_PAGING_NEW_SCAN_START_ROWKEY, null);
       scan.setAttribute(QueryServices.PHOENIX_PAGING_NEW_SCAN_START_ROWKEY_INCLUDE, null);
 
@@ -324,6 +324,19 @@ public class PagingRegionScanner extends BaseRegionScanner {
 
   @Override
   public RegionScanner getNewRegionScanner(Scan scan) throws IOException {
-    return new PagingRegionScanner(region, region.getScanner(scan), scan);
+    return new PagingRegionScanner(region, openReplacementScanner(region, scan), scan);
+  }
+
+  /**
+   * Opens a region scanner that replaces the scanner of the RPC. HBase ships only the scanner that
+   * it opened, so a replacement never switches from pread to stream. With the DEFAULT read type,
+   * the store scanner then asks for an early return after each cell past the pread limit, and the
+   * scan costs one RPC per row. An explicit PREAD keeps the same reads without these returns.
+   */
+  private static RegionScanner openReplacementScanner(Region region, Scan scan) throws IOException {
+    if (scan.getReadType() == Scan.ReadType.DEFAULT) {
+      scan.setReadType(Scan.ReadType.PREAD);
+    }
+    return region.getScanner(scan);
   }
 }

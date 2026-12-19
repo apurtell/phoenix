@@ -80,6 +80,7 @@ import org.apache.phoenix.schema.TableNotFoundException;
 import org.apache.phoenix.schema.TableRef;
 import org.apache.phoenix.schema.ValueBitSet;
 import org.apache.phoenix.schema.tuple.Tuple;
+import org.apache.phoenix.trace.PhoenixTracing;
 import org.apache.phoenix.util.SchemaUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -544,21 +545,21 @@ public class SortMergeJoinPlan implements QueryPlan {
       ExecutorCompletionService<Boolean> executorCompletionService =
         new ExecutorCompletionService<Boolean>(threadPoolExecutor);
       List<Future<Boolean>> futures = new ArrayList<Future<Boolean>>(2);
-      futures.add(executorCompletionService.submit(new Callable<Boolean>() {
+      futures.add(executorCompletionService.submit(PhoenixTracing.wrap(new Callable<Boolean>() {
         @Override
         public Boolean call() throws Exception {
           doInit(true);
           return lhsTuple == null && ((joinType == JoinType.Inner) || (joinType == JoinType.Left));
         }
-      }));
+      })));
 
-      futures.add(executorCompletionService.submit(new Callable<Boolean>() {
+      futures.add(executorCompletionService.submit(PhoenixTracing.wrap(new Callable<Boolean>() {
         @Override
         public Boolean call() throws Exception {
           doInit(false);
           return rhsTuple == null && joinType == JoinType.Inner;
         }
-      }));
+      })));
 
       try {
         Future<Boolean> future = executorCompletionService.take();
@@ -692,21 +693,21 @@ public class SortMergeJoinPlan implements QueryPlan {
       ExecutorCompletionService<Boolean> executorCompletionService =
         new ExecutorCompletionService<Boolean>(threadPoolExecutor);
       List<Future<Boolean>> futures = new ArrayList<Future<Boolean>>(2);
-      futures.add(executorCompletionService.submit(new Callable<Boolean>() {
+      futures.add(executorCompletionService.submit(PhoenixTracing.wrap(new Callable<Boolean>() {
         @Override
         public Boolean call() throws Exception {
           advance(true);
           return lhsTuple == null;
         }
-      }));
+      })));
 
-      futures.add(executorCompletionService.submit(new Callable<Boolean>() {
+      futures.add(executorCompletionService.submit(PhoenixTracing.wrap(new Callable<Boolean>() {
         @Override
         public Boolean call() throws Exception {
           advance(false);
           return (rhsTuple == null && isSemi);
         }
-      }));
+      })));
 
       try {
         Future<Boolean> future = executorCompletionService.take();

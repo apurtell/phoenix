@@ -60,9 +60,21 @@
       <groupId>org.apache.phoenix</groupId>
       <artifactId>phoenix-pherf</artifactId>
     </dependency>
+    <!-- The thin trace server jar goes in the -bin tarball. -->
     <dependency>
       <groupId>org.apache.phoenix</groupId>
-      <artifactId>phoenix-tracing-webapp</artifactId>
+      <artifactId>phoenix-trace-server</artifactId>
+      <version>${project.version}</version>
+      <classifier>runnable</classifier>
+    </dependency>
+    <!-- The sampler and the agent go only in the -trace tarball. -->
+    <dependency>
+      <groupId>org.apache.phoenix</groupId>
+      <artifactId>phoenix-tracing-sampler</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.opentelemetry.javaagent</groupId>
+      <artifactId>opentelemetry-javaagent</artifactId>
     </dependency>
     <dependency>
       <groupId>sqlline</groupId>
@@ -161,6 +173,22 @@
               </arguments>
             </configuration>
           </execution>
+          <execution>
+            <id>trace server without version</id>
+            <goals>
+              <goal>exec</goal>
+            </goals>
+            <phase>compile</phase>
+            <configuration>
+              <executable>ln</executable>
+              <workingDirectory>${project.basedir}/../phoenix-trace-server/target</workingDirectory>
+              <arguments>
+                <argument>-fnsv</argument>
+                <argument>phoenix-trace-server-${project.version}-runnable.jar</argument>
+                <argument>phoenix-trace-server.jar</argument>
+              </arguments>
+            </configuration>
+          </execution>
         </executions>
       </plugin>
       <!-- No jars created for this module -->
@@ -195,7 +223,36 @@
               <tarLongFileMode>posix</tarLongFileMode>
             </configuration>
           </execution>
+          <!-- The -trace tarball is an overlay for the -bin tarball. It has the same top
+               directory and writes only to lib/trace. -->
+          <execution>
+            <id>package-to-tar-trace</id>
+            <goals>
+              <goal>single</goal>
+            </goals>
+            <phase>package</phase>
+            <configuration>
+              <finalName>phoenix-${hbase.suffix}-${project.version}-trace</finalName>
+              <attach>false</attach>
+              <appendAssemblyId>false</appendAssemblyId>
+              <descriptors>
+                <descriptor>src/build/package-to-tar-trace.xml</descriptor>
+              </descriptors>
+              <tarLongFileMode>posix</tarLongFileMode>
+            </configuration>
+          </execution>
         </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.rat</groupId>
+        <artifactId>apache-rat-plugin</artifactId>
+        <configuration>
+          <excludes combine.children="append">
+            <!-- The license and notice files of the trace tarball cannot have a license header. -->
+            <exclude>src/build/trace/LICENSE</exclude>
+            <exclude>src/build/trace/NOTICE</exclude>
+          </excludes>
+        </configuration>
       </plugin>
     </plugins>
   </build>
@@ -261,7 +318,7 @@
         </dependency>
         <dependency>
           <groupId>org.apache.phoenix</groupId>
-          <artifactId>phoenix-tracing-webapp</artifactId>
+          <artifactId>phoenix-trace-server</artifactId>
           <version>${project.version}</version>
         </dependency>
         <dependency>

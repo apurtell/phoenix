@@ -26,6 +26,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import org.apache.hadoop.hbase.Abortable;
 import org.apache.hadoop.hbase.util.Pair;
+import org.apache.phoenix.trace.PhoenixTracing;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -40,6 +41,9 @@ import org.apache.phoenix.thirdparty.com.google.common.util.concurrent.MoreExecu
  * <p>
  * If we find a failure the failure is propagated to the {@link TaskBatch} so any {@link Task} that
  * is interested can kill itself as well.
+ * <p>
+ * Each task runs in the trace context of the thread that submits it. Index writes thus join the
+ * trace of the data table mutation that caused them.
  */
 public abstract class BaseTaskRunner implements TaskRunner {
 
@@ -57,7 +61,7 @@ public abstract class BaseTaskRunner implements TaskRunner {
     // submit each task to the pool and queue it up to be watched
     List<ListenableFuture<R>> futures = new ArrayList<ListenableFuture<R>>(tasks.size());
     for (Task<R> task : tasks.getTasks()) {
-      futures.add(this.writerPool.submit(task));
+      futures.add(this.writerPool.submit(PhoenixTracing.wrap(task)));
     }
     try {
       // This logic is actually much more synchronized than the previous logic. Now we rely on a
@@ -119,7 +123,7 @@ public abstract class BaseTaskRunner implements TaskRunner {
   @Override
   public <R> void submitOnly(TaskBatch<R> tasks) {
     for (Task<R> task : tasks.getTasks()) {
-      this.writerPool.submit(task);
+      this.writerPool.submit(PhoenixTracing.wrap(task));
     }
   }
 

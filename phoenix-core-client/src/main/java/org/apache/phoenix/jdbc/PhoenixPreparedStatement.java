@@ -168,7 +168,7 @@ public class PhoenixPreparedStatement extends PhoenixStatement
       throw new SQLExceptionInfo.Builder(SQLExceptionCode.EXECUTE_BATCH_FOR_STMT_WITH_RESULT_SET)
         .build().buildException();
     }
-    executeMutation(statement, createAuditQueryLogger(statement, query));
+    executeMutation(statement, query, createAuditQueryLogger(statement, query));
   }
 
   @Override
@@ -179,10 +179,10 @@ public class PhoenixPreparedStatement extends PhoenixStatement
         .build().buildException();
     }
     if (statement.getOperation().isMutation()) {
-      executeMutation(statement, createAuditQueryLogger(statement, query));
+      executeMutation(statement, query, createAuditQueryLogger(statement, query));
       return false;
     }
-    executeQuery(statement, createQueryLogger(statement, query));
+    executeQuery(statement, query, createQueryLogger(statement, query));
     return true;
   }
 
@@ -193,13 +193,13 @@ public class PhoenixPreparedStatement extends PhoenixStatement
       throw new ExecuteQueryNotApplicableException(statement.getOperation());
     }
 
-    return executeQuery(statement, createQueryLogger(statement, query));
+    return executeQuery(statement, query, createQueryLogger(statement, query));
   }
 
   @Override
   public int executeUpdate() throws SQLException {
     preExecuteUpdate();
-    return executeMutation(statement, createAuditQueryLogger(statement, query));
+    return executeMutation(statement, query, createAuditQueryLogger(statement, query));
   }
 
   private void preExecuteUpdate() throws SQLException {
@@ -229,7 +229,7 @@ public class PhoenixPreparedStatement extends PhoenixStatement
         .buildException();
     }
     preExecuteUpdate();
-    return executeMutation(statement, createAuditQueryLogger(statement, query),
+    return executeMutation(statement, query, createAuditQueryLogger(statement, query),
       MutationState.ReturnResult.OLD_ROW_ALWAYS);
   }
 
@@ -249,7 +249,7 @@ public class PhoenixPreparedStatement extends PhoenixStatement
         .buildException();
     }
     preExecuteUpdate();
-    return executeMutation(statement, createAuditQueryLogger(statement, query),
+    return executeMutation(statement, query, createAuditQueryLogger(statement, query),
       MutationState.ReturnResult.NEW_ROW_ON_SUCCESS);
   }
 

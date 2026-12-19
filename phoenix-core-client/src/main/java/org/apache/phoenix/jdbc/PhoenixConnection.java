@@ -26,7 +26,11 @@ import static org.apache.phoenix.query.QueryServices.QUERY_SERVICES_NAME;
 import static org.apache.phoenix.thirdparty.com.google.common.base.Preconditions.checkArgument;
 import static org.apache.phoenix.thirdparty.com.google.common.base.Preconditions.checkNotNull;
 
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.common.AttributesBuilder;
 import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.PrintStream;
@@ -66,7 +70,7 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import org.apache.hadoop.hbase.HConstants;
 import org.apache.hadoop.hbase.client.Consistency;
-import org.apache.phoenix.call.CallRunner;
+import org.apache.hadoop.hbase.security.User;
 import org.apache.phoenix.coprocessorclient.MetaDataProtocol;
 import org.apache.phoenix.exception.FailoverSQLException;
 import org.apache.phoenix.exception.SQLExceptionCode;
@@ -122,7 +126,9 @@ import org.apache.phoenix.schema.types.PUnsignedDate;
 import org.apache.phoenix.schema.types.PUnsignedTime;
 import org.apache.phoenix.schema.types.PUnsignedTimestamp;
 import org.apache.phoenix.schema.types.PVarbinary;
+import org.apache.phoenix.trace.ConnectionTraceState;
 import org.apache.phoenix.trace.PhoenixTracing;
+import org.apache.phoenix.trace.RetiredTraceProperties;
 import org.apache.phoenix.transaction.PhoenixTransactionContext;
 import org.apache.phoenix.util.ByteUtil;
 import org.apache.phoenix.util.DateUtil;
@@ -136,6 +142,8 @@ import org.apache.phoenix.util.SQLCloseable;
 import org.apache.phoenix.util.SQLCloseables;
 import org.apache.phoenix.util.SchemaUtil;
 import org.apache.phoenix.util.VarBinaryFormatter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import org.apache.phoenix.thirdparty.com.google.common.annotations.VisibleForTesting;
 import org.apache.phoenix.thirdparty.com.google.common.base.Objects;
@@ -151,6 +159,7 @@ import org.apache.phoenix.thirdparty.com.google.common.collect.ImmutableMap.Buil
  */
 public class PhoenixConnection
   implements MetaDataMutated, SQLCloseable, PhoenixMonitoredConnection {
+  private static final Logger LOGGER = LoggerFactory.getLogger(PhoenixConnection.class);
   private final String url;
   private String schema;
   private final ConnectionQueryServices services;
@@ -171,7 +180,17 @@ public class PhoenixConnection
   private final String timePattern;
   private final String timestampPattern;
   private int statementExecutionCounter;
-  private Span traceSpan = null;
+  // The tracing request from the connection properties. It applies when no TRACE ON session is
+  // active.
+  private final ConnectionTraceState defaultTraceState;
+  private volatile ConnectionTraceState traceState;
+  // The identity and annotation attributes of every root span. They do not change for the life of
+  // the connection, so the connection builds them once.
+  private final Attributes traceConnectionAttributes;
+  private final boolean traceStatementTextEnabled;
+  // The source of the TRACE ON session ids of this connection.
+  private volatile ConnectionTraceState.SessionIds traceSessionIds =
+    new ConnectionTraceState.SessionIds();
   private volatile boolean isClosed = false;
   private volatile boolean isClosing = false;
   private boolean readOnly = false;
@@ -225,6 +244,7 @@ public class PhoenixConnection
     this.isAutoCommit = connection.isAutoCommit;
     this.isAutoFlush = connection.isAutoFlush;
     this.statementExecutionCounter = connection.statementExecutionCounter;
+    this.traceState = connection.traceState;
   }
 
   public PhoenixConnection(PhoenixConnection connection) throws SQLException {
@@ -236,6 +256,7 @@ public class PhoenixConnection
     this(connection.getQueryServices(), connection.getURL(), connection.getClientInfo(),
       mutationState, connection.isDescVarLengthRowKeyUpgrade(), connection.isRunningUpgrade(),
       connection.buildingIndex, true);
+    this.traceState = connection.traceState;
   }
 
   public PhoenixConnection(PhoenixConnection connection, long scn) throws SQLException {
@@ -249,6 +270,7 @@ public class PhoenixConnection
     this.isAutoCommit = connection.isAutoCommit;
     this.isAutoFlush = connection.isAutoFlush;
     this.statementExecutionCounter = connection.statementExecutionCounter;
+    this.traceState = connection.traceState;
   }
 
   public PhoenixConnection(ConnectionQueryServices services, String url, Properties info)
@@ -260,6 +282,7 @@ public class PhoenixConnection
     Properties info) throws SQLException {
     this(services, connection.url, info, null, connection.isDescVarLengthRowKeyUpgrade(),
       connection.isRunningUpgrade(), connection.buildingIndex, true);
+    this.traceState = connection.traceState;
   }
 
   private PhoenixConnection(ConnectionQueryServices services, String url, Properties info,
@@ -378,6 +401,16 @@ public class PhoenixConnection
 
     // setup tracing, if its enabled
     this.customTracingAnnotations = getImmutableCustomTracingAnnotations();
+    ReadOnlyProps props = this.services.getProps();
+    RetiredTraceProperties.warnIfPresent(this.info, props);
+    this.defaultTraceState = ConnectionTraceState.fromConfiguration(
+      props.get(QueryServices.TRACING_FREQ_ATTRIB, QueryServicesOptions.DEFAULT_TRACING_FREQ),
+      props.get(QueryServices.TRACING_PROBABILITY_THRESHOLD_ATTRIB));
+    this.traceState = this.defaultTraceState;
+    this.traceStatementTextEnabled =
+      props.getBoolean(QueryServices.TRACING_STATEMENT_TEXT_ENABLED_ATTRIB,
+        QueryServicesOptions.DEFAULT_TRACING_STATEMENT_TEXT_ENABLED);
+    this.traceConnectionAttributes = buildTraceConnectionAttributes();
     this.scannerQueue = new LinkedBlockingQueue<>();
     this.tableResultIteratorFactory = new DefaultTableResultIteratorFactory();
     this.isRunningUpgrade = isRunningUpgrade;
@@ -451,6 +484,40 @@ public class PhoenixConnection
       result.put(PhoenixRuntime.TENANT_ID_ATTRIB, getTenantId().getString());
     }
     return result.build();
+  }
+
+  /**
+   * Build the attributes that every root span of this connection carries: the short user name, the
+   * tenant and the custom annotations. The annotations come only from the annotation connection
+   * properties. The tenant has its own attribute. Tracing must never fail a connection, so a
+   * failure only drops the attributes.
+   */
+  private Attributes buildTraceConnectionAttributes() {
+    try {
+      AttributesBuilder attributes = Attributes.builder();
+      // The short name applies the Kerberos rules. The URL principal is not the identity of the
+      // connection, so this code ignores it.
+      User user = services.getUser();
+      String userName = user == null ? null : user.getShortName();
+      if (userName != null) {
+        attributes.put(PhoenixTracing.PHOENIX_USER, userName);
+      }
+      if (tenantId != null) {
+        attributes.put(PhoenixTracing.TENANT_ID, tenantId.getString());
+      }
+      for (Map.Entry<String, String> annotation : JDBCUtil.getAnnotations(url, info).entrySet()) {
+        if (annotation.getValue() != null) {
+          attributes.put(
+            AttributeKey
+              .stringKey(PhoenixTracing.ANNOTATION_ATTRIBUTE_PREFIX + annotation.getKey()),
+            annotation.getValue());
+        }
+      }
+      return attributes.build();
+    } catch (RuntimeException e) {
+      LOGGER.debug("Cannot build the trace attributes of the connection", e);
+      return Attributes.empty();
+    }
   }
 
   public boolean isInternalConnection() {
@@ -872,9 +939,6 @@ public class PhoenixConnection
         if (childConnections != null) {
           SQLCloseables.closeAllQuietly(childConnections);
         }
-        if (traceSpan != null) {
-          traceSpan.end();
-        }
       } finally {
         services.removeConnection(this);
       }
@@ -905,18 +969,23 @@ public class PhoenixConnection
 
   @Override
   public void commit() throws SQLException {
-    CallRunner.run(new CallRunner.CallableThrowable<Void, SQLException>() {
-      @Override
-      public Void call() throws SQLException {
-        checkOpen();
-        try {
-          mutationState.commit();
-        } finally {
-          mutationState.resetExecuteMutationTimeMap();
-        }
-        return null;
+    // An explicit commit is a unit of work of its own and gets a root span. An autocommit runs
+    // inside a statement and gets a child of the statement root.
+    Span span = PhoenixTracing.startSpanOrRoot(PhoenixTracing.CONNECTION_COMMIT_SPAN,
+      this::traceRootAttributes);
+    try (Scope ignored = span.makeCurrent()) {
+      checkOpen();
+      try {
+        mutationState.commit();
+      } finally {
+        mutationState.resetExecuteMutationTimeMap();
       }
-    }, PhoenixTracing.withTracing("phoenix.connection.commit"));
+    } catch (Throwable t) {
+      PhoenixTracing.setError(span, t);
+      throw t;
+    } finally {
+      span.end();
+    }
     statementExecutionCounter = 0;
   }
 
@@ -1190,14 +1259,17 @@ public class PhoenixConnection
 
   @Override
   public void rollback() throws SQLException {
-    CallRunner.run(new CallRunner.CallableThrowable<Void, SQLException>() {
-      @Override
-      public Void call() throws SQLException {
-        checkOpen();
-        mutationState.rollback();
-        return null;
-      }
-    }, PhoenixTracing.withTracing("phoenix.connection.rollback"));
+    Span span = PhoenixTracing.startSpanOrRoot(PhoenixTracing.CONNECTION_ROLLBACK_SPAN,
+      this::traceRootAttributes);
+    try (Scope ignored = span.makeCurrent()) {
+      checkOpen();
+      mutationState.rollback();
+    } catch (Throwable t) {
+      PhoenixTracing.setError(span, t);
+      throw t;
+    } finally {
+      span.end();
+    }
     statementExecutionCounter = 0;
   }
 
@@ -1403,12 +1475,61 @@ public class PhoenixConnection
     }
   }
 
-  public Span getTraceSpan() {
-    return traceSpan;
+  /**
+   * Returns the tracing request of this connection. It is the TRACE ON state while a session is
+   * active, and the state from the connection properties otherwise. It is never {@code null}.
+   */
+  public ConnectionTraceState getTraceState() {
+    return traceState;
   }
 
-  public void setTraceSpan(Span traceSpan) {
-    this.traceSpan = traceSpan;
+  /**
+   * Replace the tracing request of this connection. Statements that start after this call use the
+   * new state.
+   * @param traceState the new state, or {@code null} to go back to the state from the connection
+   *                   properties
+   * @return the state that this call replaces
+   */
+  public ConnectionTraceState setTraceState(ConnectionTraceState traceState) {
+    ConnectionTraceState previous = this.traceState;
+    this.traceState = traceState == null ? defaultTraceState : traceState;
+    return previous;
+  }
+
+  /** Make the id of a new TRACE ON session on this connection. The id is never zero. */
+  public long newTraceSessionId() {
+    return traceSessionIds.next();
+  }
+
+  /**
+   * Make the TRACE ON session ids of this connection from a seed. Connections with the same seed
+   * give the same ids to their sessions in the same order. A connection that sends each statement
+   * to two clusters uses this, so both clusters see one session id.
+   */
+  void setTraceSessionSeed(long seed) {
+    traceSessionIds = new ConnectionTraceState.SessionIds(seed);
+  }
+
+  /** Whether statement root spans of this connection record the SQL text. */
+  public boolean isTraceStatementTextEnabled() {
+    return traceStatementTextEnabled;
+  }
+
+  /**
+   * Build the initial attributes of a statement or transaction root span on this connection. The
+   * sampler reads these attributes before the span starts. Statement code can add its own
+   * attributes to the returned builder.
+   * @return a new builder that holds the connection attributes
+   */
+  public AttributesBuilder newTraceRootAttributes() {
+    AttributesBuilder attributes = Attributes.builder().putAll(traceConnectionAttributes);
+    traceState.addTo(attributes);
+    return attributes;
+  }
+
+  /** Build the root span attributes for an operation that adds nothing of its own. */
+  private Attributes traceRootAttributes() {
+    return newTraceRootAttributes().build();
   }
 
   @Override

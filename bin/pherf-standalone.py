@@ -29,8 +29,10 @@ import phoenix_utils
 phoenix_utils.setPath()
 
 args = phoenix_utils.shell_quote(sys.argv[1:])
+otel_opts = phoenix_utils.shell_quote(phoenix_utils.otel_agent_java_opts('pherf'))
 
 java_cmd = phoenix_utils.java + ' ' + phoenix_utils.jvm_module_flags + \
+    ' ' + otel_opts + \
     ' -Xms512m -Xmx3072m  -cp "' + \
     phoenix_utils.pherf_conf_path + os.pathsep + \
     phoenix_utils.hbase_conf_dir + os.pathsep + \

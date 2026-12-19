@@ -82,6 +82,7 @@ import org.apache.phoenix.schema.types.PArrayDataType;
 import org.apache.phoenix.schema.types.PBoolean;
 import org.apache.phoenix.schema.types.PDataType;
 import org.apache.phoenix.schema.types.PVarbinary;
+import org.apache.phoenix.trace.PhoenixTracing;
 import org.apache.phoenix.util.ClientUtil;
 import org.apache.phoenix.util.CostUtil;
 import org.apache.phoenix.util.EnvironmentEdgeManager;
@@ -195,7 +196,7 @@ public class HashJoinPlan extends DelegateQueryPlan {
 
     for (int i = 0; i < count; i++) {
       final int index = i;
-      futures.add(executor.submit(new JobCallable<ServerCache>() {
+      futures.add(executor.submit(PhoenixTracing.wrap(new JobCallable<ServerCache>() {
 
         @Override
         public ServerCache call() throws Exception {
@@ -212,7 +213,7 @@ public class HashJoinPlan extends DelegateQueryPlan {
         public TaskExecutionMetricsHolder getTaskExecutionMetric() {
           return NO_OP_INSTANCE;
         }
-      }));
+      })));
     }
 
     SQLException firstException = null;

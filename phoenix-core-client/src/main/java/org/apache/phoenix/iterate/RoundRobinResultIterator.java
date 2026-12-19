@@ -33,6 +33,7 @@ import org.apache.phoenix.compile.StatementContext;
 import org.apache.phoenix.monitoring.OverAllQueryMetrics;
 import org.apache.phoenix.query.ConnectionQueryServices;
 import org.apache.phoenix.schema.tuple.Tuple;
+import org.apache.phoenix.trace.PhoenixTracing;
 import org.apache.phoenix.util.ClientUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -252,13 +253,13 @@ public class RoundRobinResultIterator implements ResultIterator {
         LOGGER.debug("Performing parallel fetch for " + openIterators.size() + " iterators. ");
       }
       for (final RoundRobinIterator itr : openIterators) {
-        Future<Tuple> future = executor.submit(new Callable<Tuple>() {
+        Future<Tuple> future = executor.submit(PhoenixTracing.wrap(new Callable<Tuple>() {
           @Override
           public Tuple call() throws Exception {
             // Read the next record to refill the scanner's cache.
             return itr.next();
           }
-        });
+        }));
         futures.add(future);
       }
       int i = 0;

@@ -35,6 +35,9 @@
 # Apache Software Foundation.
 # No warranty expressed or implied. See the file ‘LICENSE.ASF-2’ for details.
 
+# pylint: disable=too-many-lines
+# This is a vendored third party file. The file keeps its upstream structure.
+
 #
 # Apache Phoenix note: this file is `daemon.py` from the package
 # `python-daemon 2.0.5`, https://pypi.python.org/pypi/python-daemon/
@@ -729,7 +732,12 @@ def is_socket(fd):
         """
     result = False
 
-    file_socket = socket.fromfd(fd, socket.AF_INET, socket.SOCK_RAW)
+    # Python 3 queries the descriptor when it makes the socket object.
+    # Thus a descriptor that is not a socket can fail here already.
+    try:
+        file_socket = socket.fromfd(fd, socket.AF_INET, socket.SOCK_RAW)
+    except socket.error as exc:
+        return exc.args[0] != errno.ENOTSOCK
 
     try:
         socket_type = file_socket.getsockopt(

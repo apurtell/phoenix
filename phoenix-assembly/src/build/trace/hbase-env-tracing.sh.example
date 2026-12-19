@@ -1,0 +1,91 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+
+# Tracing settings for HBase masters and region servers.
+#
+# These settings let HBase servers join the traces that Phoenix clients start,
+# and send the server spans to the Phoenix trace server. Copy the lines that you
+# need into conf/hbase-env.sh on each HBase server. Replace each value in angle
+# brackets. Then restart the server.
+#
+# The Phoenix launchers on the same host also read hbase-env.sh. Give Phoenix
+# clients their own configuration directory, or set SKIP_HBASE_ENV for them.
+#
+# The file name ends in .example, so that no script reads this file directly.
+
+# bin/hbase attaches the OpenTelemetry Java agent when this value is true.
+export HBASE_OTEL_TRACING_ENABLED=true
+
+# The agent jar. With no value, bin/hbase uses the agent in $HBASE_HOME/lib/trace.
+# HBase 2.5.12 and later 2.5 releases, and 2.6.3 and later, ship a 2.x agent
+# there. HBase 2.5.0 to 2.5.11 and 2.6.0 to 2.6.2 ship agent 1.15.0. On those
+# releases, set this value to the agent in the lib/trace directory of the
+# Phoenix -trace tarball.
+# export OPENTELEMETRY_JAVAAGENT_PATH=<path>/opentelemetry-javaagent-<agent-version>.jar
+
+# A server samples a span only when its parent carries the sampled flag. Thus a
+# server never starts a trace. The client decides which statements to trace.
+export OTEL_TRACES_SAMPLER=parentbased_always_off
+
+# Export only traces, over OTLP/HTTP. The trace server does not accept gRPC.
+export OTEL_TRACES_EXPORTER=otlp
+export OTEL_METRICS_EXPORTER=none
+export OTEL_LOGS_EXPORTER=none
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://<traceserver-host>:4318/v1/traces
+
+# The CA certificate that signs the certificate of the ingest listener of the trace server.
+export OTEL_EXPORTER_OTLP_CERTIFICATE=<hbase-conf>/trace-ca.pem
+
+# The client certificate and key for mutual TLS. This is the default ingest
+# authentication of the trace server. The HBase user must own trace-client.key,
+# and its mode must be 0600.
+export OTEL_EXPORTER_OTLP_CLIENT_KEY=<hbase-conf>/trace-client.key
+export OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE=<hbase-conf>/trace-client.pem
+
+# A bearer token is the alternative to the two client certificate settings above.
+# HBase writes its environment and its JVM arguments to the log at startup. Thus
+# do not put the token in OTEL_EXPORTER_OTLP_HEADERS or in a -D option on a
+# production server. Put it in an agent configuration file instead. The HBase
+# user must own the file, and the file mode must be 0600. The file has this line:
+#
+#   otel.exporter.otlp.headers=Authorization=Bearer <token>
+#
+# export OTEL_JAVAAGENT_CONFIGURATION_FILE=<hbase-conf>/trace-agent.properties
+
+# Export only the spans that HBase and Phoenix make through the OpenTelemetry API.
+# The agent makes no spans for other libraries.
+export OTEL_INSTRUMENTATION_COMMON_DEFAULT_ENABLED=false
+export OTEL_INSTRUMENTATION_OPENTELEMETRY_API_ENABLED=true
+
+# Carry the trace context into the HBase client thread pools. Without this
+# setting, spans of batch and scan RPCs from these pools lose their parent, and
+# the sampler drops them.
+export OTEL_INSTRUMENTATION_EXECUTORS_ENABLED=true
+
+# The span queue of the agent and the export interval in milliseconds. A larger
+# queue holds a burst of spans until the agent exports them. Size the queue for
+# the workload.
+# export OTEL_BSP_MAX_QUEUE_SIZE=<spans>
+# export OTEL_BSP_SCHEDULE_DELAY=<milliseconds>
+
+# The service names of the servers. The trace server uses these names to find
+# server spans that start a trace. Such a span breaks the sampling contract.
+export HBASE_REGIONSERVER_OPTS="$HBASE_REGIONSERVER_OPTS -Dotel.resource.attributes=service.name=hbase-regionserver"
+export HBASE_MASTER_OPTS="$HBASE_MASTER_OPTS -Dotel.resource.attributes=service.name=hbase-master"

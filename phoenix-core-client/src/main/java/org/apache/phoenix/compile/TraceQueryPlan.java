@@ -17,8 +17,6 @@
  */
 package org.apache.phoenix.compile;
 
-import io.opentelemetry.api.trace.Span;
-import io.opentelemetry.api.trace.SpanContext;
 import java.sql.ParameterMetaData;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -47,8 +45,6 @@ import org.apache.phoenix.jdbc.PhoenixStatement.Operation;
 import org.apache.phoenix.metrics.MetricInfo;
 import org.apache.phoenix.optimize.Cost;
 import org.apache.phoenix.parse.FilterableStatement;
-import org.apache.phoenix.parse.LiteralParseNode;
-import org.apache.phoenix.parse.ParseNodeFactory;
 import org.apache.phoenix.parse.TraceStatement;
 import org.apache.phoenix.query.KeyRange;
 import org.apache.phoenix.schema.PColumn;
@@ -61,18 +57,25 @@ import org.apache.phoenix.schema.TableRef;
 import org.apache.phoenix.schema.tuple.ResultTuple;
 import org.apache.phoenix.schema.tuple.Tuple;
 import org.apache.phoenix.schema.types.PLong;
-import org.apache.phoenix.trace.PhoenixTracing;
+import org.apache.phoenix.trace.ConnectionTraceState;
 import org.apache.phoenix.util.ByteUtil;
 import org.apache.phoenix.util.EnvironmentEdgeManager;
 import org.apache.phoenix.util.PhoenixKeyValueUtil;
 import org.apache.phoenix.util.SizedUtil;
 
+/**
+ * The plan of TRACE ON and TRACE OFF. The statement changes the tracing request of the connection
+ * and returns one row with the session id in a BIGINT column.
+ * <p>
+ * TRACE ON starts a new session with a new random id. Each later statement on the connection then
+ * starts its own trace, and the trace carries the session id. TRACE OFF ends the session and
+ * returns its id, or NULL when no session is active. The row does not depend on a tracing SDK.
+ */
 public class TraceQueryPlan implements QueryPlan {
 
   private TraceStatement traceStatement = null;
   private PhoenixStatement stmt = null;
   private StatementContext context = null;
-  private boolean first = true;
 
   private static final RowProjector TRACE_PROJECTOR;
   static {
@@ -83,7 +86,15 @@ public class TraceQueryPlan implements QueryPlan {
       false, colName.getBytes(), HConstants.LATEST_TIMESTAMP);
     List<PColumn> columns = new ArrayList<PColumn>();
     columns.add(column);
-    Expression expression = new RowKeyColumnExpression(column, new RowKeyValueAccessor(columns, 0));
+    // A fixed width row key column cannot be nullable. TRACE OFF returns NULL when no session is
+    // active, so the projected value reports itself as nullable.
+    Expression expression =
+      new RowKeyColumnExpression(column, new RowKeyValueAccessor(columns, 0)) {
+        @Override
+        public boolean isNullable() {
+          return true;
+        }
+      };
     projectedColumns.add(new ExpressionProjector(MetricInfo.TRACE.columnName,
       MetricInfo.TRACE.columnName, "", expression, true));
     int estimatedByteSize = SizedUtil.KEY_VALUE_SIZE + PLong.INSTANCE.getByteSize();
@@ -121,13 +132,23 @@ public class TraceQueryPlan implements QueryPlan {
     return iterator(scanGrouper);
   }
 
+  /**
+   * Change the tracing request of the connection and return the row. The change happens here, when
+   * the statement runs, so it does not depend on whether the caller reads the row.
+   */
   @Override
   public ResultIterator iterator(ParallelScanGrouper scanGrouper) throws SQLException {
     final PhoenixConnection conn = stmt.getConnection();
-    if (conn.getTraceSpan() == null && !traceStatement.isTraceOn()) {
-      return ResultIterator.EMPTY_ITERATOR;
+    Long sessionId;
+    if (traceStatement.isTraceOn()) {
+      long id = conn.newTraceSessionId();
+      conn.setTraceState(ConnectionTraceState.requested(traceStatement.getSamplingRate(), id));
+      sessionId = id;
+    } else {
+      ConnectionTraceState ended = conn.setTraceState(null);
+      sessionId = ended.hasSession() ? ended.getSessionId() : null;
     }
-    return new TraceQueryResultIterator(conn);
+    return new TraceQueryResultIterator(sessionId);
   }
 
   @Override
@@ -240,12 +261,13 @@ public class TraceQueryPlan implements QueryPlan {
     return true;
   }
 
-  private class TraceQueryResultIterator implements ResultIterator {
+  private static class TraceQueryResultIterator implements ResultIterator {
 
-    private final PhoenixConnection conn;
+    private final Long sessionId;
+    private boolean first = true;
 
-    public TraceQueryResultIterator(PhoenixConnection conn) {
-      this.conn = conn;
+    TraceQueryResultIterator(Long sessionId) {
+      this.sessionId = sessionId;
     }
 
     @Override
@@ -257,68 +279,22 @@ public class TraceQueryPlan implements QueryPlan {
       if (!first) {
         return null;
       }
-      Span traceSpan = conn.getTraceSpan();
-      if (traceStatement.isTraceOn()) {
-        // TRACE ON: create a new span if one doesn't exist.
-        //
-        // The span is deliberately not made current.
-        // makeCurrent() swaps this thread's Context and returns a Scope that has to restore it
-        // on the same thread, but a Connection is closed by an arbitrary thread
-        // (see PhoenixConnection.close)
-        //
-        // Nothing is therefore parented to this span. Making TRACE ON useful again means holding a
-        // Context on the connection and attaching it per statement on the executing thread.
-        if (traceSpan == null) {
-          traceSpan = PhoenixTracing.createSpan("phoenix.trace.session");
-          conn.setTraceSpan(traceSpan);
-        }
-      } else {
-        // TRACE OFF: close the existing span
-        closeTrace(conn);
-      }
-      if (traceSpan == null || !traceSpan.getSpanContext().isValid()) {
-        return null;
-      }
       first = false;
-      // Return the trace ID to the client
-      // OTel trace IDs are hex strings; convert to a long for backward compatibility
-      SpanContext spanContext = traceSpan.getSpanContext();
-      long traceIdLong = parseTraceIdAsLong(spanContext.getTraceId());
-      ImmutableBytesWritable ptr = new ImmutableBytesWritable();
-      ParseNodeFactory factory = new ParseNodeFactory();
-      LiteralParseNode literal = factory.literal(traceIdLong);
-      LiteralExpression expression =
-        LiteralExpression.newConstant(literal.getValue(), PLong.INSTANCE, Determinism.ALWAYS);
-      expression.evaluate(null, ptr);
-      byte[] rowKey = ByteUtil.copyKeyBytesIfNecessary(ptr);
+      // The row key holds the value. An empty row key reads as NULL.
+      byte[] rowKey = HConstants.EMPTY_BYTE_ARRAY;
+      if (sessionId != null) {
+        ImmutableBytesWritable ptr = new ImmutableBytesWritable();
+        LiteralExpression expression =
+          LiteralExpression.newConstant(sessionId, PLong.INSTANCE, Determinism.ALWAYS);
+        expression.evaluate(null, ptr);
+        rowKey = ByteUtil.copyKeyBytesIfNecessary(ptr);
+      }
       Cell cell = PhoenixKeyValueUtil.newKeyValue(rowKey, HConstants.EMPTY_BYTE_ARRAY,
         HConstants.EMPTY_BYTE_ARRAY, EnvironmentEdgeManager.currentTimeMillis(),
         HConstants.EMPTY_BYTE_ARRAY);
       List<Cell> cells = new ArrayList<Cell>(1);
       cells.add(cell);
       return new ResultTuple(Result.create(cells));
-    }
-
-    /**
-     * Parse the first 16 hex characters of an OTel trace ID as a long. OTel trace IDs are
-     * 32-character hex strings (128 bits). We take the lower 64 bits for backward compatibility
-     * with the old HTrace long trace IDs.
-     */
-    private long parseTraceIdAsLong(String traceId) {
-      if (traceId == null || traceId.length() < 16) {
-        return 0L;
-      }
-      // Take the last 16 hex chars (lower 64 bits)
-      String lower64 = traceId.substring(traceId.length() - 16);
-      return Long.parseUnsignedLong(lower64, 16);
-    }
-
-    private void closeTrace(PhoenixConnection conn) {
-      Span span = conn.getTraceSpan();
-      if (span != null) {
-        span.end();
-        conn.setTraceSpan(null);
-      }
     }
 
     @Override

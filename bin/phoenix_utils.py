@@ -23,8 +23,10 @@ from __future__ import print_function
 import os
 import fnmatch
 import re
+import shlex
 import subprocess
 import sys
+import zipfile
 import xml.etree.ElementTree as ET
 
 zk_tls_args = ""
@@ -100,7 +102,7 @@ def findClasspath(command_name):
 def setPath(): # pylint: disable=too-many-statements,too-many-branches
     PHOENIX_CLIENT_EMBEDDED_JAR_PATTERN = "phoenix-client-embedded-hbase-*[!s].jar"
     PHOENIX_CLIENT_LITE_JAR_PATTERN = "phoenix-client-lite-hbase-*[!s].jar"
-    PHOENIX_TRACESERVER_JAR_PATTERN = "phoenix-tracing-webapp-*-runnable.jar"
+    PHOENIX_TRACESERVER_JAR_PATTERN = "phoenix-trace-server-*-runnable.jar"
     PHOENIX_TESTS_JAR_PATTERN = "phoenix-core-*-tests*.jar"
     PHOENIX_PHERF_JAR_PATTERN = "phoenix-pherf-*[!s].jar"
     SLF4J_BACKEND_JAR_PATTERN = "log4j-slf4j*.jar"
@@ -221,7 +223,9 @@ def setPath(): # pylint: disable=too-many-statements,too-many-branches
         testjar = find(PHOENIX_TESTS_JAR_PATTERN, phoenix_class_path)
 
     global phoenix_traceserver_jar
-    phoenix_traceserver_jar = find(PHOENIX_TRACESERVER_JAR_PATTERN, os.path.join(current_dir, "..", "phoenix-tracing-webapp", "target", "*"))
+    phoenix_traceserver_jar = find(
+        PHOENIX_TRACESERVER_JAR_PATTERN,
+        os.path.join(current_dir, "..", "phoenix-trace-server", "target", "*"))
     if phoenix_traceserver_jar == "":
         phoenix_traceserver_jar = findFileInPathWithoutRecursion(PHOENIX_TRACESERVER_JAR_PATTERN, os.path.join(current_dir, "..", "lib"))
     if phoenix_traceserver_jar == "":
@@ -274,11 +278,252 @@ def shell_quote(args):
     :return: shell quoted string
     """
     if os.name == 'nt':
-        import subprocess
         return subprocess.list2cmdline(args)
     else:
         # pipes module isn't available on Windows
         return " ".join([tryQuote(tryDecode(v)) for v in args])
+
+# The client launchers attach the OpenTelemetry Java agent and the Phoenix
+# sampler only when PHOENIX_OTEL_TRACING_ENABLED is true. The agent comes from
+# the -trace overlay or from an HBase installation. The sampler comes from the
+# -trace overlay or from the build output of a source tree.
+OTEL_TRACING_ENABLED_ENV = "PHOENIX_OTEL_TRACING_ENABLED"
+OTEL_AGENT_PATH_ENV = "OPENTELEMETRY_JAVAAGENT_PATH"
+OTEL_AGENT_JAR_PREFIX = "opentelemetry-javaagent-"
+OTEL_SAMPLER_JAR_PREFIX = "phoenix-tracing-sampler-"
+
+def otel_tracing_enabled():
+    """Return True when the user turned on OpenTelemetry tracing for the client launchers."""
+    return os.getenv(OTEL_TRACING_ENABLED_ENV, '').strip().lower() == 'true'
+
+def _version_key(version):
+    """
+    Return a tuple of the leading numeric version parts, for example (2, 30, 0).
+    A value without a numeric prefix sorts before all real versions.
+    """
+    match = re.match(r'\s*(\d+(?:\.\d+)*)', version or '')
+    if match is None:
+        return ()
+    return tuple(int(part) for part in match.group(1).split('.'))
+
+def read_jar_version(jar_path):
+    """
+    Return the Implementation-Version of a jar manifest, or None when the jar
+    or the attribute cannot be read.
+    """
+    try:
+        jar = zipfile.ZipFile(jar_path)
+        try:
+            manifest = tryDecode(jar.read('META-INF/MANIFEST.MF'))
+        finally:
+            jar.close()
+    except Exception:  # pylint: disable=broad-except
+        # Any unreadable jar means that no version is known.
+        return None
+    # A manifest line that starts with a space continues the previous line.
+    manifest = manifest.replace('\r\n', '\n').replace('\r', '\n').replace('\n ', '')
+    for line in manifest.split('\n'):
+        (name, sep, value) = line.partition(':')
+        if sep and name.strip() == 'Implementation-Version':
+            return value.strip()
+    return None
+
+def _find_versioned_jars(directory, prefix):
+    """
+    Return the jars in a directory whose names are the prefix and a version.
+    Source, test and javadoc jars do not match.
+    """
+    if not os.path.isdir(directory):
+        return []
+    jars = []
+    for name in sorted(os.listdir(directory)):
+        path = os.path.join(directory, name)
+        if not (name.startswith(prefix) and name.endswith('.jar') and os.path.isfile(path)):
+            continue
+        version = name[len(prefix):-len('.jar')]
+        if not re.match(r'\d', version):
+            continue
+        if re.search(r'-(sources|test-sources|tests|javadoc)$', version):
+            continue
+        jars.append(path)
+    return jars
+
+def _pick_highest_version(jars, prefix):
+    """
+    Return (path, version) for the jar with the highest version. The manifest
+    gives the version, and the file name is the fallback. Equal versions sort
+    by file name, so the choice is deterministic.
+    """
+    candidates = []
+    for path in jars:
+        name = os.path.basename(path)
+        version = read_jar_version(path) or name[len(prefix):-len('.jar')]
+        candidates.append((_version_key(version), name, path, version))
+    candidates.sort()
+    best = candidates[-1]
+    if len(candidates) > 1:
+        sys.stderr.write("Found %d %s*.jar files in %s. Using %s, the highest version.%s"
+                         % (len(candidates), prefix, os.path.dirname(best[2]), best[1],
+                            os.linesep))
+    return (best[2], best[3])
+
+def _phoenix_home():
+    return os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+def find_otel_agent(searched):
+    """
+    Return (path, version) of the OpenTelemetry Java agent, or (None, None).
+    The search order is OPENTELEMETRY_JAVAAGENT_PATH, then <phoenix home>/lib/trace,
+    then $HBASE_HOME/lib/trace. The function adds each place it examines to searched.
+    """
+    explicit = os.getenv(OTEL_AGENT_PATH_ENV, '').strip()
+    if explicit:
+        if os.path.isfile(explicit):
+            return (explicit, read_jar_version(explicit))
+        # A bad setting does not stop the launcher. The search continues, as in the HBase launcher.
+        sys.stderr.write("WARNING: %s is %s, which is not a file. The search for the"
+                         " OpenTelemetry Java agent continues in the lib/trace directories.%s"
+                         % (OTEL_AGENT_PATH_ENV, explicit, os.linesep))
+        searched.append("%s=%s (not a file)" % (OTEL_AGENT_PATH_ENV, explicit))
+    else:
+        searched.append("%s (not set)" % OTEL_AGENT_PATH_ENV)
+    directories = [os.path.join(_phoenix_home(), "lib", "trace")]
+    hbase_home = os.getenv('HBASE_HOME', '').strip()
+    if hbase_home:
+        directories.append(os.path.join(hbase_home, "lib", "trace"))
+    for directory in directories:
+        searched.append(os.path.join(directory, OTEL_AGENT_JAR_PREFIX + "*.jar"))
+        jars = _find_versioned_jars(directory, OTEL_AGENT_JAR_PREFIX)
+        if jars:
+            return _pick_highest_version(jars, OTEL_AGENT_JAR_PREFIX)
+    if not hbase_home:
+        searched.append("$HBASE_HOME/lib/trace (HBASE_HOME is not set)")
+    return (None, None)
+
+def find_otel_sampler(searched):
+    """
+    Return the path of the Phoenix sampler extension jar, or None. The search
+    order is <phoenix home>/lib/trace, then the build output of a source tree.
+    """
+    home = _phoenix_home()
+    for directory in [os.path.join(home, "lib", "trace"),
+                      os.path.join(home, "phoenix-tracing-sampler", "target")]:
+        searched.append(os.path.join(directory, OTEL_SAMPLER_JAR_PREFIX + "*.jar"))
+        jars = _find_versioned_jars(directory, OTEL_SAMPLER_JAR_PREFIX)
+        if jars:
+            return _pick_highest_version(jars, OTEL_SAMPLER_JAR_PREFIX)[0]
+    return None
+
+def _split_jvm_opts(text):
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+def _sets_service_name(resource_attributes):
+    for entry in resource_attributes.split(','):
+        if entry.split('=', 1)[0].strip() == 'service.name':
+            return True
+    return False
+
+def _jvm_opts_tokens(user_opts):
+    # The JVM also reads options from these variables, so they count as user settings.
+    # The tokens follow the order in which the JVM applies them, and the command line is last.
+    # Thus a later token overrides an earlier one.
+    text = ' '.join([os.getenv('JAVA_TOOL_OPTIONS', ''), os.getenv('JDK_JAVA_OPTIONS', ''),
+                     user_opts or ''])
+    return _split_jvm_opts(text)
+
+def _user_sets_service_name(tokens):
+    if os.getenv('OTEL_SERVICE_NAME', '').strip():
+        return True
+    if _sets_service_name(os.getenv('OTEL_RESOURCE_ATTRIBUTES', '')):
+        return True
+    for token in tokens:
+        if token.startswith('-Dotel.service.name='):
+            return True
+        if (token.startswith('-Dotel.resource.attributes=')
+                and _sets_service_name(token[len('-Dotel.resource.attributes='):])):
+            return True
+    return False
+
+def _otlp_traces_protocol(tokens):
+    """
+    Return the OTLP traces protocol that the user sets, or None. A system
+    property has precedence over an environment variable. The traces setting
+    has precedence over the general setting.
+    """
+    for key in ['otel.exporter.otlp.traces.protocol', 'otel.exporter.otlp.protocol']:
+        value = None
+        for token in tokens:
+            if token.startswith('-D' + key + '='):
+                value = token[len('-D' + key + '='):]
+        if value is None:
+            value = os.getenv(key.upper().replace('.', '_'))
+        if value:
+            return value.strip()
+    return None
+
+def otel_agent_java_opts(tool_name, user_opts=''):
+    """
+    Return the JVM flags that attach the OpenTelemetry agent to a client tool.
+    The list is empty when PHOENIX_OTEL_TRACING_ENABLED is not true. The agent
+    runs in API-only mode, and the Phoenix sampler selects the traced roots.
+    Launchers put the user options after these flags, so a user value for the
+    same property wins. When the agent or the sampler is missing, the launcher
+    stops before Java starts.
+
+    :param tool_name: short tool name for the default service name
+    :param user_opts: JVM options from the environment that the launcher passes
+    :return: list of JVM flags
+    """
+    if not otel_tracing_enabled():
+        return []
+    agent_searched = []
+    sampler_searched = []
+    (agent, agent_version) = find_otel_agent(agent_searched)
+    sampler = find_otel_sampler(sampler_searched)
+    if agent is None or sampler is None:
+        lines = ["ERROR: %s is true, but the tracing runtime is not complete."
+                 % OTEL_TRACING_ENABLED_ENV]
+        if agent is None:
+            lines.append("The OpenTelemetry Java agent was not found. Searched:")
+            lines.extend("  " + place for place in agent_searched)
+        if sampler is None:
+            lines.append("The Phoenix tracing sampler jar was not found. Searched:")
+            lines.extend("  " + place for place in sampler_searched)
+        if agent is None:
+            lines.append("Install the Phoenix -trace tarball over this installation, set %s"
+                         " to an agent jar, or set %s to false."
+                         % (OTEL_AGENT_PATH_ENV, OTEL_TRACING_ENABLED_ENV))
+        else:
+            lines.append("Install the Phoenix -trace tarball over this installation,"
+                         " or set %s to false." % OTEL_TRACING_ENABLED_ENV)
+        sys.exit(os.linesep.join(lines))
+
+    tokens = _jvm_opts_tokens(user_opts)
+    agent_key = _version_key(agent_version)
+    if agent_key and agent_key[0] < 2 and _otlp_traces_protocol(tokens) != 'http/protobuf':
+        # A 1.x agent exports with gRPC by default. The trace server accepts only OTLP/HTTP.
+        sys.stderr.write("WARNING: The OpenTelemetry Java agent %s has version %s. This version"
+                         " exports with gRPC by default, and the Phoenix trace server accepts"
+                         " only OTLP/HTTP. Set OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf, or"
+                         " install the Phoenix -trace tarball to get a 2.x agent.%s"
+                         % (agent, agent_version, os.linesep))
+
+    flags = ['-javaagent:' + agent,
+             '-Dotel.javaagent.extensions=' + sampler,
+             '-Dotel.traces.sampler=phoenix']
+    if not _user_sets_service_name(tokens):
+        flags.append('-Dotel.service.name=phoenix-' + tool_name)
+    flags.extend(['-Dotel.metrics.exporter=none',
+                  '-Dotel.logs.exporter=none',
+                  # API-only mode: the agent exports only the spans that HBase and Phoenix create.
+                  '-Dotel.instrumentation.common.default-enabled=false',
+                  '-Dotel.instrumentation.opentelemetry-api.enabled=true',
+                  # The agent carries the trace context into the HBase client thread pools.
+                  '-Dotel.instrumentation.executors.enabled=true'])
+    return flags
 
 def __set_java():
     global java_home

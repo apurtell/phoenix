@@ -18,7 +18,9 @@
 package org.apache.phoenix.trace;
 
 import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.context.Scope;
 import java.sql.SQLException;
 import org.apache.phoenix.iterate.DelegateResultIterator;
 import org.apache.phoenix.iterate.ResultIterator;
@@ -28,17 +30,19 @@ import org.apache.phoenix.schema.tuple.Tuple;
  * A result iterator that manages an OpenTelemetry span lifecycle. The span is ended when the
  * iterator is closed. Events are added to the span as results are iterated.
  * <p>
- * The span is deliberately not made current.
+ * The span is current during each call to next() and close(), and not between the calls. A scope
+ * must close on the thread that opened it, and different threads can call the iterator. The scan
+ * tasks copy the current context when they start, so their HBase client spans are children of this
+ * span.
  * <p>
- * makeCurrent() swaps this thread's Context and returns a Scope that has to restore it on the same
- * thread, but an iterator is closed by whichever thread finishes with it.
- * <p>
- * Nothing is therefore parented to this span. Making it a parent again means attaching a Context
- * around each next() call on the calling thread.
+ * The span becomes current only when the caller runs in the context that created the iterator. A
+ * cursor keeps one iterator for many FETCH statements, and each statement has its own trace. A call
+ * from another context keeps that context, so its spans stay in the trace of the caller.
  */
 public class TracingIterator extends DelegateResultIterator {
 
   private final Span span;
+  private final SpanContext creator;
   private boolean started;
 
   /**
@@ -48,11 +52,17 @@ public class TracingIterator extends DelegateResultIterator {
   public TracingIterator(Span span, ResultIterator iterator) {
     super(iterator);
     this.span = span;
+    this.creator = Span.current().getSpanContext();
+  }
+
+  /** Makes the span current if the caller runs in the context that created this iterator. */
+  private Scope enter() {
+    return creator.equals(Span.current().getSpanContext()) ? span.makeCurrent() : Scope.noop();
   }
 
   @Override
   public void close() throws SQLException {
-    try {
+    try (Scope ignored = enter()) {
       super.close();
       span.setStatus(StatusCode.OK);
     } finally {
@@ -66,7 +76,9 @@ public class TracingIterator extends DelegateResultIterator {
       span.addEvent("First request completed");
       started = true;
     }
-    return super.next();
+    try (Scope ignored = enter()) {
+      return super.next();
+    }
   }
 
   @Override

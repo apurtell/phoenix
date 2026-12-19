@@ -22,6 +22,7 @@ import static org.apache.phoenix.monitoring.GlobalClientMetrics.GLOBAL_HA_PARALL
 import static org.apache.phoenix.monitoring.GlobalClientMetrics.GLOBAL_HA_PARALLEL_CONNECTION_ERROR_COUNTER;
 import static org.apache.phoenix.query.QueryServices.AUTO_COMMIT_ATTRIB;
 
+import io.opentelemetry.context.Context;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
@@ -166,8 +167,10 @@ public class ParallelPhoenixContext {
 
   private <T> CompletableFuture<T> chainOnConnClusterContext(Supplier<T> s,
     ParallelPhoenixClusterContext context) {
+    // The operation runs in the trace context of the caller, so an ambient span stays its parent.
+    Supplier<T> traced = Context.current().wrapSupplier(s);
     CompletableFuture<T> chainedFuture =
-      context.getChainOnConn().thenApplyAsync((f) -> s.get(), context.getExecutorForCluster());
+      context.getChainOnConn().thenApplyAsync(f -> traced.get(), context.getExecutorForCluster());
     context.setChainOnConn(chainedFuture);
     return chainedFuture;
   }

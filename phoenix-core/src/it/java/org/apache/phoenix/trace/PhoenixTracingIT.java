@@ -18,30 +18,55 @@
 package org.apache.phoenix.trace;
 
 import static org.apache.phoenix.util.TestUtil.TEST_PROPERTIES;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import io.opentelemetry.api.trace.Span;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Types;
 import org.apache.phoenix.end2end.ParallelStatsDisabledIT;
 import org.apache.phoenix.end2end.ParallelStatsDisabledTest;
+import org.apache.phoenix.exception.SQLExceptionCode;
 import org.apache.phoenix.jdbc.PhoenixConnection;
 import org.apache.phoenix.util.PropertiesUtil;
 import org.junit.Test;
 import org.junit.experimental.categories.Category;
 
 /**
- * Verifies that the tracing hooks are still wired up after the move to OpenTelemetry, and that they
- * are inert when no OpenTelemetry SDK has been installed. Without an SDK every span is the no-op
- * {@code PropagatedSpan}, so there is nothing to assert about exported traces here.
+ * Tests TRACE ON and TRACE OFF on a cluster with no OpenTelemetry SDK installed. The statements
+ * work and return their rows, and the tracing calls do nothing.
  */
 @Category(ParallelStatsDisabledTest.class)
 public class PhoenixTracingIT extends ParallelStatsDisabledIT {
+
+  private static Connection connect() throws SQLException {
+    return DriverManager.getConnection(getUrl(), PropertiesUtil.deepCopy(TEST_PROPERTIES));
+  }
+
+  /** Run a TRACE statement and return the value of its only row, or null for SQL NULL. */
+  private static Long runTrace(Statement stmt, String sql) throws SQLException {
+    try (ResultSet rs = stmt.executeQuery(sql)) {
+      ResultSetMetaData metaData = rs.getMetaData();
+      assertEquals(1, metaData.getColumnCount());
+      assertEquals(Types.BIGINT, metaData.getColumnType(1));
+      assertEquals("trace_id", metaData.getColumnLabel(1).toLowerCase());
+      assertEquals(ResultSetMetaData.columnNullable, metaData.isNullable(1));
+      assertTrue(sql + " returns one row", rs.next());
+      long value = rs.getLong(1);
+      Long result = rs.wasNull() ? null : value;
+      assertFalse(sql + " returns one row", rs.next());
+      return result;
+    }
+  }
 
   @Test
   public void testTracingIsANoOpWithoutAnSdk() throws Exception {
@@ -53,48 +78,79 @@ public class PhoenixTracingIT extends ParallelStatsDisabledIT {
   }
 
   @Test
-  public void testTraceOnAndOffAreAccepted() throws Exception {
-    try (Connection conn =
-      DriverManager.getConnection(getUrl(), PropertiesUtil.deepCopy(TEST_PROPERTIES))) {
+  public void testTraceOnAndOffReturnTheSessionId() throws Exception {
+    try (Connection conn = connect(); Statement stmt = conn.createStatement()) {
       PhoenixConnection pconn = conn.unwrap(PhoenixConnection.class);
-      assertNull(pconn.getTraceSpan());
+      assertFalse(pconn.getTraceState().hasSession());
 
-      try (Statement stmt = conn.createStatement()) {
-        try (ResultSet rs = stmt.executeQuery("TRACE ON")) {
-          // Without an SDK the span context is invalid, so no trace id row is produced.
-          rs.next();
-        }
-        assertNotNull(pconn.getTraceSpan());
+      Long id = runTrace(stmt, "TRACE ON");
+      assertTrue(id != null && id.longValue() != ConnectionTraceState.NO_SESSION);
+      assertEquals(id.longValue(), pconn.getTraceState().getSessionId());
 
-        String table = generateUniqueName();
-        stmt.execute("CREATE TABLE " + table + " (K VARCHAR PRIMARY KEY, V VARCHAR)");
-        stmt.execute("UPSERT INTO " + table + " VALUES ('a', 'b')");
-        conn.commit();
-        try (ResultSet rs = stmt.executeQuery("SELECT * FROM " + table)) {
-          assertTrue(rs.next());
-        }
-
-        try (ResultSet rs = stmt.executeQuery("TRACE OFF")) {
-          rs.next();
-        }
-        assertNull(pconn.getTraceSpan());
-      }
+      assertEquals(id, runTrace(stmt, "TRACE OFF"));
+      assertFalse(pconn.getTraceState().hasSession());
     }
   }
 
-  /**
-   * A Scope is bound to the thread that opened it, so Phoenix must not leave one open on a
-   * connection. If it did, the thread running the statement would stay pinned to a stale Context
-   * after the connection was closed.
-   */
   @Test
-  public void testTraceOnDoesNotPinTheCurrentContext() throws Exception {
-    try (Connection conn =
-      DriverManager.getConnection(getUrl(), PropertiesUtil.deepCopy(TEST_PROPERTIES))) {
-      try (Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery("TRACE ON")) {
-        rs.next();
-      }
+  public void testTraceOffWithoutSessionReturnsNull() throws Exception {
+    try (Connection conn = connect(); Statement stmt = conn.createStatement()) {
+      assertNull(runTrace(stmt, "TRACE OFF"));
+      runTrace(stmt, "TRACE ON");
+      runTrace(stmt, "TRACE OFF");
+      assertNull(runTrace(stmt, "TRACE OFF"));
     }
-    assertFalse(Span.current().getSpanContext().isValid());
+  }
+
+  @Test
+  public void testEachTraceOnMakesANewSession() throws Exception {
+    try (Connection conn = connect(); Statement stmt = conn.createStatement()) {
+      Long first = runTrace(stmt, "TRACE ON");
+      Long second = runTrace(stmt, "TRACE ON WITH SAMPLING 0.5");
+      assertTrue(second != null && second.longValue() != ConnectionTraceState.NO_SESSION);
+      assertNotEquals(first, second);
+      assertEquals(0.5, conn.unwrap(PhoenixConnection.class).getTraceState().getRatio(), 0.0);
+      assertEquals(second, runTrace(stmt, "TRACE OFF"));
+    }
+  }
+
+  @Test
+  public void testInvalidSamplingRateFails() throws Exception {
+    try (Connection conn = connect(); Statement stmt = conn.createStatement()) {
+      for (String sql : new String[] { "TRACE ON WITH SAMPLING 1.5", "TRACE ON WITH SAMPLING -0.1",
+        "TRACE ON WITH SAMPLING 'half'" }) {
+        try {
+          stmt.executeQuery(sql);
+          fail("Expected an invalid sampling rate: " + sql);
+        } catch (SQLException e) {
+          assertEquals(sql, SQLExceptionCode.INVALID_TRACE_SAMPLING_RATIO.getErrorCode(),
+            e.getErrorCode());
+        }
+      }
+      assertFalse(conn.unwrap(PhoenixConnection.class).getTraceState().hasSession());
+    }
+  }
+
+  @Test
+  public void testStatementsRunNormallyWithoutAnSdk() throws Exception {
+    String table = generateUniqueName();
+    try (Connection conn = connect(); Statement stmt = conn.createStatement()) {
+      runTrace(stmt, "TRACE ON");
+      stmt.execute("CREATE TABLE " + table + " (K VARCHAR PRIMARY KEY, V VARCHAR)");
+      stmt.execute("UPSERT INTO " + table + " VALUES ('a', 'b')");
+      conn.commit();
+      conn.setAutoCommit(true);
+      stmt.executeUpdate("UPSERT INTO " + table + " VALUES ('c', 'd')");
+      try (ResultSet rs = stmt.executeQuery("SELECT K, V FROM " + table + " ORDER BY K")) {
+        assertTrue(rs.next());
+        assertEquals("a", rs.getString(1));
+        assertEquals("b", rs.getString(2));
+        assertTrue(rs.next());
+        assertEquals("c", rs.getString(1));
+        assertFalse(rs.next());
+      }
+      conn.rollback();
+      runTrace(stmt, "TRACE OFF");
+    }
   }
 }

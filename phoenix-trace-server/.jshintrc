@@ -1,0 +1,50 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
+ * The jshint settings of the trace server UI. The precommit check runs
+ * jshint 2.12 on the browser modules. jshint removes comments from this
+ * file before it reads the settings.
+ *
+ * The modules use ECMAScript 2018 syntax only. Newer syntax, for example
+ * optional chaining, nullish coalescing, class fields and BigInt literals,
+ * is not permitted. The BigInt function is a global of a later edition, so
+ * it is declared below. jshint 2.12 does not know every browser global, so
+ * the newer globals that the modules use are declared below as read-only.
+ */
+{
+  "esversion": 9,
+  "module": true,
+  "browser": true,
+  "devel": false,
+  "undef": true,
+  "unused": true,
+  "eqeqeq": true,
+  "curly": true,
+  "noarg": true,
+  "freeze": true,
+  "latedef": "nofunc",
+  "nonbsp": true,
+  "globals": {
+    "AbortController": false,
+    "BigInt": false,
+    "HTMLDialogElement": false,
+    "ResizeObserver": false,
+    "URLSearchParams": false
+  }
+}

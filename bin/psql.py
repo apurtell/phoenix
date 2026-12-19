@@ -31,8 +31,10 @@ phoenix_utils.setPath()
 args = phoenix_utils.shell_quote(sys.argv[1:])
 
 opts = os.getenv('PHOENIX_OPTS') or os.getenv('HBASE_OPTS') or ''
+otel_opts = phoenix_utils.shell_quote(phoenix_utils.otel_agent_java_opts('psql', opts))
 
 java_cmd = phoenix_utils.java + ' ' + phoenix_utils.jvm_module_flags + \
+    ' ' + otel_opts + \
     ' ' + opts + \
     ' -cp "' + phoenix_utils.hbase_conf_dir + os.pathsep + phoenix_utils.hadoop_conf + \
     os.pathsep + phoenix_utils.slf4j_backend_jar + \

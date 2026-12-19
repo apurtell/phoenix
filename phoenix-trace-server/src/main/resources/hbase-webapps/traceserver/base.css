@@ -1,0 +1,606 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
+ * The shared styles of the UI: layout, type, the light and dark palette,
+ * the service colours and the shared widgets. The views add their own
+ * rules in views.css. The page uses system fonts only, because the policy
+ * of the server permits no external host.
+ */
+
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --bg-alt: #f4f5f7;
+  --bg-raised: #ffffff;
+  --fg: #1d2129;
+  --fg-muted: #5b6270;
+  --border: #d5d9e0;
+  --accent: #1f5fbf;
+  --accent-fg: #ffffff;
+  --focus: #1f5fbf;
+  --info-bg: #e8f0fd;
+  --info-fg: #173f7a;
+  --warn-bg: #fff4d6;
+  --warn-fg: #6b4a00;
+  --error-bg: #fde8e8;
+  --error-fg: #8a1c1c;
+  --ok-fg: #1f6b35;
+  --danger: #b42318;
+  --danger-fg: #ffffff;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono",
+    monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171c;
+    --bg-alt: #1d2027;
+    --bg-raised: #23262e;
+    --fg: #e4e7ec;
+    --fg-muted: #9aa2b1;
+    --border: #3a3f4b;
+    --accent: #6ea0f0;
+    --accent-fg: #0b1220;
+    --focus: #8fb6f5;
+    --info-bg: #17284a;
+    --info-fg: #c6d8fa;
+    --warn-bg: #3d3110;
+    --warn-fg: #f5dc9a;
+    --error-bg: #431818;
+    --error-fg: #f6c1c1;
+    --ok-fg: #8fd6a2;
+    --danger: #f06a62;
+    --danger-fg: #15171c;
+  }
+}
+
+/* Service colours. A view sets fill or background from var(--svc). */
+.svc-0 { --svc: #4e79a7; }
+.svc-1 { --svc: #f28e2b; }
+.svc-2 { --svc: #59a14f; }
+.svc-3 { --svc: #e15759; }
+.svc-4 { --svc: #76b7b2; }
+.svc-5 { --svc: #edc948; }
+.svc-6 { --svc: #b07aa1; }
+.svc-7 { --svc: #ff9da7; }
+.svc-8 { --svc: #9c755f; }
+.svc-9 { --svc: #bab0ac; }
+.svc-10 { --svc: #86bcb6; }
+.svc-11 { --svc: #d37295; }
+
+.swatch {
+  display: inline-block;
+  width: 0.75em;
+  height: 0.75em;
+  margin-right: 0.35em;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--svc, var(--fg-muted));
+  vertical-align: baseline;
+}
+
+/* Layout and type. */
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.app-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.25rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-alt);
+}
+
+.app-title {
+  font-weight: 600;
+  font-size: 1.05rem;
+}
+
+.app-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  flex: 1 1 auto;
+}
+
+.nav-link {
+  padding: 0.25rem 0.6rem;
+  border-radius: 4px;
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.nav-link:hover { background: var(--bg-raised); }
+
+.nav-link.active {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.app-user {
+  color: var(--fg-muted);
+  font-size: 0.9rem;
+}
+
+.user-name {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.app-banners:empty { display: none; }
+
+.app-banners { padding: 0.5rem 1rem 0; }
+
+.app-main { padding: 0.75rem 1rem 2rem; }
+
+h2, h3 { margin: 0; }
+
+.view-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.view-title { font-size: 1.25rem; }
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.section { margin: 1rem 0; }
+
+.section-title {
+  font-size: 1rem;
+  margin-bottom: 0.4rem;
+}
+
+a { color: var(--accent); }
+
+.mono, code {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ts { white-space: nowrap; }
+
+.muted { color: var(--fg-muted); }
+
+.text-warn { color: var(--warn-fg); }
+
+.text-error { color: var(--error-fg); }
+
+.text-ok { color: var(--ok-fg); }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+[hidden] { display: none !important; }
+
+/* Buttons and focus. */
+.btn {
+  font: inherit;
+  padding: 0.3rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-raised);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.btn:hover { border-color: var(--accent); }
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.btn-danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--danger-fg);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Banners, notices and badges. */
+.banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin: 0 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+}
+
+.banner-info { background: var(--info-bg); color: var(--info-fg); }
+
+.banner-warn { background: var(--warn-bg); color: var(--warn-fg); }
+
+.banner-error { background: var(--error-bg); color: var(--error-fg); }
+
+.banner-text { flex: 1 1 auto; }
+
+.banner-detail {
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
+
+.notice {
+  margin: 0.4rem 0;
+  color: var(--fg-muted);
+}
+
+.notice-warn { color: var(--warn-fg); }
+
+.notice-error { color: var(--error-fg); }
+
+.badge {
+  display: inline-block;
+  padding: 0 0.45em;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.82em;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.badge-info { background: var(--info-bg); color: var(--info-fg); }
+
+.badge-ok { color: var(--ok-fg); }
+
+.badge-warn { background: var(--warn-bg); color: var(--warn-fg); }
+
+.badge-error { background: var(--error-bg); color: var(--error-fg); }
+
+.empty, .loading {
+  color: var(--fg-muted);
+  font-style: italic;
+}
+
+/* Tables. */
+.table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.data-table, .kv {
+  border-collapse: collapse;
+  font-size: 0.95em;
+}
+
+.data-table { min-width: 100%; }
+
+.data-table caption {
+  text-align: left;
+  color: var(--fg-muted);
+  padding: 0.25rem 0;
+}
+
+.data-table th, .data-table td, .kv th, .kv td {
+  padding: 0.3rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.data-table thead th {
+  background: var(--bg-alt);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.data-table th.num, .data-table td.num { text-align: right; }
+
+.data-table tbody tr:hover { background: var(--bg-alt); }
+
+.kv th {
+  color: var(--fg-muted);
+  font-weight: normal;
+  white-space: nowrap;
+}
+
+.kv td { word-break: break-word; }
+
+.th-sort {
+  font: inherit;
+  font-weight: 600;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+/* The aria-sort state names the order, so the glyph has no spoken text.
+   A browser without alternative text keeps the first content line. */
+.th-sort.sort-asc::after {
+  content: " \25B2";
+  content: " \25B2" / "";
+}
+
+.th-sort.sort-desc::after {
+  content: " \25BC";
+  content: " \25BC" / "";
+}
+
+/* Forms. */
+.filter-form, .window-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem 0.9rem;
+  margin: 0 0 0.75rem;
+}
+
+/*
+ * A hint below an input makes its field taller. The fields of a filter
+ * form align at the top, so that all inputs stay on one line. The
+ * checkboxes and the buttons move down by one label height.
+ */
+.filter-form { align-items: flex-start; }
+
+.filter-form > .field-inline,
+.filter-form > .field-actions { margin-top: 1.4rem; }
+
+/*
+ * The time window control puts its labels and inputs on one line. These
+ * items align at the centre, as the items of the custom range do.
+ */
+.window-control { align-items: center; }
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.field-inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.field-actions { justify-content: flex-end; }
+
+.field-label {
+  font-size: 0.85em;
+  line-height: 1.25rem;
+  color: var(--fg-muted);
+}
+
+.field-input {
+  font: inherit;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-raised);
+  color: var(--fg);
+  min-width: 8rem;
+}
+
+.field-input[readonly] { background: var(--bg-alt); }
+
+.field-short { min-width: 5rem; width: 7rem; }
+
+.field-long { min-width: 18rem; }
+
+.field-hint {
+  font-size: 0.8em;
+  color: var(--fg-muted);
+}
+
+.field-error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--error-fg);
+}
+
+.window-custom {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+/* The confirmation dialog. */
+.dialog {
+  max-width: 32rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  color: var(--fg);
+}
+
+.dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+
+.dialog-title { margin-bottom: 0.5rem; }
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+/*
+ * Cut values. A long value shows its first characters and a muted count.
+ * A click shows the full value in place. A hover or a focus shows the full
+ * value in one shared box that floats over the page, so the layout does
+ * not move.
+ */
+/*
+ * An inline block gives the focus ring one outline, also when the value
+ * wraps.
+ */
+.value-cut {
+  display: inline-block;
+  max-width: 100%;
+  cursor: pointer;
+}
+
+/*
+ * An inline block makes its lines from its own font. The block keeps the
+ * font of the text around it, and only its parts use the mono font. Thus a
+ * cut value has the same line spacing as a whole value and its key.
+ */
+.mono.value-cut { font-family: inherit; font-size: inherit; }
+
+.mono.value-cut > * { font-family: var(--mono); font-size: 0.92em; }
+
+.value-cut:hover .value-cut-text,
+.value-cut:focus-visible .value-cut-text {
+  text-decoration: underline dotted;
+}
+
+.value-cut-more { white-space: nowrap; }
+
+/*
+ * The value that owns the box is its anchor. Only one value at a time has
+ * this class.
+ */
+.value-anchor { anchor-name: --value-cut; }
+
+/*
+ * The box keeps the wrap rules of a value. A browser without anchor
+ * positioning shows the box at the lower right of the window.
+ */
+.value-popover {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 50;
+  max-width: min(48rem, calc(100vw - 2rem));
+  max-height: 50vh;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-raised);
+  color: var(--fg);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  font-family: var(--mono);
+  font-size: 0.85em;
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.value-popover[hidden] { display: none; }
+
+/*
+ * The text and the cue have the padding, and the box has none. Thus the
+ * cue covers the full width and touches the lower edge of the box.
+ */
+.value-popover-text {
+  display: block;
+  padding: 0.4rem 0.6rem;
+}
+
+/*
+ * The cue stays at the lower edge of the visible area while more text
+ * follows below. Its opaque background hides the text behind it.
+ * The cue has a fixed height and an equal negative top margin. Thus the
+ * cue takes no space, and the scroll height stays the same when it hides.
+ * The cue ignores the pointer, so a selection or a wheel goes to the text.
+ */
+.value-popover-cue {
+  position: sticky;
+  bottom: 0;
+  box-sizing: border-box;
+  height: 1.6rem;
+  margin-top: -1.6rem;
+  padding: 0.15rem 0.6rem;
+  overflow: hidden;
+  border-top: 1px solid var(--border);
+  background: var(--bg-raised);
+  color: var(--fg-muted);
+  font-family: var(--font);
+  line-height: 1.2rem;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+
+.value-popover-cue[hidden] { display: none; }
+
+/*
+ * The box opens below its value and ends at the right edge of the value.
+ * When the space below is less than the space above, the box opens above.
+ * The box stays inside the window. The height limit also fits the box into
+ * the free space on the side that it opens to.
+ */
+@supports (anchor-name: --value-cut) {
+  .value-popover {
+    right: auto;
+    bottom: auto;
+    margin: 0.2rem 0;
+    max-height: min(50vh, calc(100% - 0.4rem));
+    position-anchor: --value-cut;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block;
+    position-try-order: most-height;
+  }
+}
